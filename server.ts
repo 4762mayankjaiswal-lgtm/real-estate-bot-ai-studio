@@ -5,6 +5,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI, Type } from '@google/genai';
+import { n8nGatewayRouter } from './n8nGateway.ts';
 
 const PORT = 3000;
 const VAULT_DIR = path.join(process.cwd(), '.vault');
@@ -676,6 +677,7 @@ async function callUniversalLlmJson(params: {
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
+  app.use('/api/v1/integrations/n8n', n8nGatewayRouter);
 
   // 1. Get Vault & BYOK Status
   app.get('/api/vault/status', (_req, res) => {
