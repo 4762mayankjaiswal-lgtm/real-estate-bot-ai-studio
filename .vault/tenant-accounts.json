@@ -1,0 +1,13 @@
+[
+  {
+    "tenantId": "tenant_28e5f4bd1da225",
+    "email": "temporary",
+    "agencyName": "Temporary Workspace",
+    "clientName": "Temporary User",
+    "role": "CLIENT",
+    "licenseKey": "temporary",
+    "planTier": "Growth",
+    "createdAt": "2026-12-13T18:48:08.635Z",
+    "lastLoginAt": "2026-12-13T18:48:08.636Z"
+  }
+]

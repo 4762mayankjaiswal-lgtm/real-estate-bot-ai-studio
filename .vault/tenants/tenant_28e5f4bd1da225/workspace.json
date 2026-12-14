@@ -1,0 +1,42 @@
+{
+  "leads": [
+    {
+      "id": "wa_lead_1797183209041_234a",
+      "name": "WhatsApp Test Buyer",
+      "email": "Not provided",
+      "phone": "+13105550999",
+      "source": "WhatsApp",
+      "budget": "Discussing on WhatsApp",
+      "timeline": "Immediate",
+      "propertyInterest": "Hi, looking for a 4 bed villa in Beverly Hills under $4M",
+      "qualificationScore": 62,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "lastContacted": "Messaged on WhatsApp just now",
+      "notes": "WhatsApp message: \"Hi, looking for a 4 bed villa in Beverly Hills under $4M\" — Warm buyer (62/100)",
+      "matchedProperties": [],
+      "suggestedReply": "Hi WhatsApp, thank you for reaching out to Skyline Realty Test! Based on your criteria, here are the top matching properties available now:\n\nWe have several exclusive properties that match your criteria.\n\nWould you like to schedule a private viewing this week?",
+      "createdAt": "2026-12-13T17:33:29.041Z"
+    },
+    {
+      "id": "lead_form_1797183208909_51cb",
+      "name": "Smoke Test Buyer",
+      "email": "buyer@example.com",
+      "phone": "+13105550199",
+      "source": "Website Lead Form",
+      "budget": "$3.5M",
+      "timeline": "Immediate",
+      "propertyInterest": "Beverly Hills villa",
+      "qualificationScore": 99,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "lastContacted": "Captured from Website Lead Form just now",
+      "notes": "Hot buyer (99/100) · Budget $3.5M · Timeline Immediate",
+      "matchedProperties": [],
+      "suggestedReply": "Hi Smoke, thank you for reaching out to Skyline Realty Test! Based on your criteria ($3.5M), here are the top matching properties available now:\n\nWe have several exclusive properties that match your criteria.\n\nWould you like to schedule a private viewing this week?",
+      "createdAt": "2026-12-13T17:33:28.909Z"
+    }
+  ],
+  "tenantId": "tenant_28e5f4bd1da225",
+  "updatedAt": "2026-12-13T17:33:29.041Z"
+}

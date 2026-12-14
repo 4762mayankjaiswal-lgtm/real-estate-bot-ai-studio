@@ -1,0 +1,22 @@
+{
+  "leads": [
+    {
+      "id": "test_whatsapp_1796567774867_oqlr",
+      "name": "Aarav Mehta",
+      "email": "aarav.mehta@example.com",
+      "phone": "+91 98201 44910",
+      "source": "WhatsApp Business",
+      "budget": "$5,200,000",
+      "timeline": "Immediate",
+      "propertyInterest": "Villa Solaris Promontory",
+      "qualificationScore": 93,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "notes": "WhatsApp test inquiry sent to +13105550199: \"Hi, is Saturday 4 PM available for a private viewing?\"",
+      "websiteDomain": "+13105550199",
+      "receivedAtIso": "2026-12-06T14:36:14.867Z"
+    }
+  ],
+  "tenantId": "admin_default",
+  "updatedAt": "2026-12-06T14:36:14.868Z"
+}

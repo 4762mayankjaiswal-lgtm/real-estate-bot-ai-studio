@@ -1,0 +1,89 @@
+services:
+  # 1. Automatic Let's Encrypt HTTPS Reverse Proxy
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - APP_DOMAIN=${APP_DOMAIN:-crm.yourdomain.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - atelier-app
+    networks:
+      - atelier_private
+
+  # 2. Atelier Multi-Tenant Web App + Meta OAuth + Per-Tenant Encrypted Vaults
+  atelier-app:
+    build: .
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - APP_URL=https://${APP_DOMAIN:-crm.yourdomain.com}
+      - VAULT_ENCRYPTION_SECRET=${VAULT_ENCRYPTION_SECRET}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      # Single Meta App owned by you (clients log in with 1-click OAuth)
+      - META_APP_ID=${META_APP_ID:-}
+      - META_APP_SECRET=${META_APP_SECRET:-}
+      - META_WEBHOOK_VERIFY_TOKEN=${META_WEBHOOK_VERIFY_TOKEN:-atelier_meta_verify_2026}
+      # Private internal n8n bridge + Admin Embedded n8n Studio path
+      - N8N_INTERNAL_URL=http://n8n:5678/n8n
+      - N8N_EDITOR_URL=https://${APP_DOMAIN:-crm.yourdomain.com}/n8n/
+      - N8N_API_KEY=${N8N_API_KEY:-}
+      - N8N_SHARED_SECRET=${N8N_SHARED_SECRET}
+    volumes:
+      - atelier_vault_data:/app/.vault
+    depends_on:
+      - n8n
+    networks:
+      - atelier_private
+
+  # 3. Embedded Self-Hosted n8n Automation Engine (Zero Token Logging)
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    # Accessible only via Caddy HTTPS (/n8n/) and private Docker network — never raw port 5678!
+    expose:
+      - "5678"
+    environment:
+      - N8N_HOST=${APP_DOMAIN:-crm.yourdomain.com}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+      - N8N_PATH=/n8n/
+      - N8N_EDITOR_BASE_URL=https://${APP_DOMAIN:-crm.yourdomain.com}/n8n/
+      - WEBHOOK_URL=http://n8n:5678/n8n/
+      - N8N_PROXY_HOPS=1
+      - N8N_SECURE_COOKIE=true
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-change-me-to-32-char-n8n-secret-key}
+      - N8N_PUBLIC_API_DISABLED=false
+      # CRITICAL PRIVACY SETTING: Never log client OAuth tokens or message bodies in execution history
+      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none
+      - EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false
+      - EXECUTIONS_DATA_SAVE_ON_PROGRESS=false
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=24
+      # Shared secret passed into workflows to verify HMAC requests from atelier-app
+      - N8N_SHARED_SECRET=${N8N_SHARED_SECRET}
+      - ATELIER_INTERNAL_APP_URL=http://atelier-app:3000
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - atelier_private
+
+volumes:
+  atelier_vault_data:
+  n8n_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  atelier_private:
+    driver: bridge

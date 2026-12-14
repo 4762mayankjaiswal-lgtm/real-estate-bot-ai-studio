@@ -5,7 +5,39 @@ import fs from 'fs';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import { GoogleGenAI, Type } from '@google/genai';
-import { n8nGatewayRouter } from './n8nGateway.ts';
+import {
+  resolveRequestTenant,
+  deriveTenantIdFromLicense,
+  signTenantSession,
+  setTenantSessionCookie,
+  clearTenantSessionCookie,
+  loadTenantVault,
+  saveTenantVault,
+  encryptForTenant,
+  decryptForTenant,
+  getTenantSecretPlain,
+  loadTenantWorkspace,
+  saveTenantWorkspace,
+  appendLeadToTenantWorkspace,
+  loadTenantAccounts,
+  upsertTenantAccount,
+  hashPassword,
+  verifyPassword,
+  getTenantIsolationSummary,
+} from './server/tenantStore';
+import {
+  getN8nEngineDashboardData,
+  syncPrebuiltWorkflowsToN8n,
+  dispatchThroughPrivateN8n,
+  readVpsBundleFiles,
+  getAdminN8nPluginConfig,
+  saveAdminN8nPluginConfig,
+} from './server/n8nPrebuiltEngine';
+import { registerMetaOAuthAndWebhookRoutes } from './server/metaOAuthRouter';
+import { registerZorchaInstagramRoutes } from './server/zorchaRouter';
+import { registerLeadIntakeAndWhatsAppRoutes } from './server/leadIntakeWhatsappRouter';
+import { registerInstagramChannelRoutes } from './server/instagramChannelRouter';
+import { registerPublicLegalPages } from './server/publicLegalPagesRouter';
 
 const PORT = 3000;
 const VAULT_DIR = path.join(process.cwd(), '.vault');
@@ -377,7 +409,7 @@ const PROVIDER_FALLBACK_MODELS: Record<SupportedLlmProvider, string[]> = {
   ],
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
   glm: ['glm-4-flash', 'glm-4-plus', 'glm-4'],
-  gemini: ['gemini-2.5-flash', 'gemini-3-flash-preview'],
+  gemini: ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3-flash-preview'],
   custom: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-sonnet'],
 };
 
@@ -676,36 +708,120 @@ async function callUniversalLlmJson(params: {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
-  app.use('/api/v1/integrations/n8n', n8nGatewayRouter);
+  app.set('trust proxy', 1);
+  app.use(
+    express.json({
+      limit: '5mb',
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf;
+      },
+    })
+  );
 
-  // 1. Get Vault & BYOK Status
-  app.get('/api/vault/status', (_req, res) => {
-    const vault = loadVault();
+  // Register 1-Click Meta OAuth Popup + Unified HMAC-Verified Meta Webhook Router
+  registerMetaOAuthAndWebhookRoutes(app, {
+    onInboundLeadCaptured: (tenantId, lead) => {
+      if (tenantId === 'admin_default') {
+        inboundWebsiteLeads.unshift(lead);
+        if (inboundWebsiteLeads.length > 100) inboundWebsiteLeads.pop();
+      }
+    },
+    onWebhookHealthLog: (entry) => {
+      recordWebhookDiagnosticEvent({
+        direction: entry.direction,
+        channelId: entry.channelId,
+        endpointPath: entry.endpointPath,
+        httpStatus: entry.httpStatus,
+        status: entry.status,
+        summary: entry.summary,
+        errorReason: entry.errorReason,
+        rawPayload: entry.payloadPreview,
+      });
+    },
+  });
+
+  // Register Zorcha for Instagram Per-Tenant Integration & Webhook Receiver
+  registerZorchaInstagramRoutes(app, {
+    onInboundLeadCaptured: (tenantId, lead) => {
+      if (tenantId === 'admin_default') {
+        inboundWebsiteLeads.unshift(lead);
+        if (inboundWebsiteLeads.length > 100) inboundWebsiteLeads.pop();
+      }
+    },
+    onWebhookHealthLog: (entry) => {
+      recordWebhookDiagnosticEvent({
+        direction: entry.direction,
+        channelId: entry.channelId,
+        endpointPath: entry.endpointPath,
+        httpStatus: entry.httpStatus,
+        status: entry.status,
+        summary: entry.summary,
+        errorReason: entry.errorReason,
+        rawPayload: entry.payloadPreview,
+        receivedKeys: entry.receivedKeys,
+        expectedKeys: entry.expectedKeys,
+      });
+    },
+  });
+
+  // 0. Health check endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, status: 'healthy', timestamp: new Date().toISOString() });
+  });
+
+  // 1. Get Vault & BYOK Status (Scoped strictly to active tenant's isolated encrypted vault)
+  app.get('/api/vault/status', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    const tenantVault = loadTenantVault(tenant.tenantId);
+    const legacyVault = tenant.tenantId === 'admin_default' ? loadVault() : null;
+
     const entries: Record<string, { configured: boolean; masked: string }> = {};
-    for (const [k, encVal] of Object.entries(vault.secrets)) {
-      try {
-        const plain = decryptText(encVal);
+
+    if (legacyVault) {
+      for (const [k, encVal] of Object.entries(legacyVault.secrets)) {
+        try {
+          const plain = decryptText(encVal);
+          entries[k] = {
+            configured: Boolean(plain.trim()),
+            masked: maskSecret(plain),
+          };
+        } catch {
+          entries[k] = { configured: false, masked: '' };
+        }
+      }
+    }
+
+    for (const [k, encVal] of Object.entries(tenantVault.secrets)) {
+      const plain = getTenantSecretPlain(tenant.tenantId, k);
+      if (plain || encVal) {
         entries[k] = {
           configured: Boolean(plain.trim()),
           masked: maskSecret(plain),
         };
-      } catch {
-        entries[k] = { configured: false, masked: '' };
       }
     }
+
+    const mergedConfigs = {
+      ...(legacyVault?.configs || {}),
+      ...(tenantVault.configs || {}),
+    };
+
     res.json({
-      updatedAt: vault.updatedAt,
-      llmProvider: vault.llmProvider,
-      llmModel: vault.llmModel,
-      llmBaseUrl: vault.llmBaseUrl,
+      ok: true,
+      tenantId: tenant.tenantId,
+      isolationMode: 'PER_TENANT_AES_256_GCM',
+      updatedAt: tenantVault.updatedAt || legacyVault?.updatedAt,
+      llmProvider: tenantVault.llmProvider || legacyVault?.llmProvider || 'openai',
+      llmModel: tenantVault.llmModel || legacyVault?.llmModel || 'gpt-4o-mini',
+      llmBaseUrl: tenantVault.llmBaseUrl ?? legacyVault?.llmBaseUrl ?? '',
       entries,
-      configs: vault.configs || {},
+      configs: mergedConfigs,
     });
   });
 
   // 2. Save BYOK LLM Key & Channel API Keys to Encrypted Vault
   app.post('/api/vault/save', (req, res) => {
+    const tenant = resolveRequestTenant(req);
     const { llmProvider, llmModel, llmBaseUrl, secrets, configs } = req.body as {
       llmProvider?: SupportedLlmProvider;
       llmModel?: string;
@@ -721,7 +837,7 @@ async function startServer() {
         }
       >;
     };
-    const vault = loadVault();
+    const vault = loadTenantVault(tenant.tenantId);
 
     if (llmProvider) vault.llmProvider = llmProvider;
     if (typeof llmModel === 'string' && llmModel.trim()) {
@@ -736,9 +852,7 @@ async function startServer() {
         if (typeof plainValue === 'string') {
           const trimmed = plainValue.trim();
           if (trimmed) {
-            vault.secrets[keyName] = encryptText(trimmed);
-          } else {
-            delete vault.secrets[keyName];
+            vault.secrets[keyName] = encryptForTenant(tenant.tenantId, trimmed);
           }
         }
       }
@@ -748,6 +862,7 @@ async function startServer() {
       vault.configs = vault.configs || {};
       for (const [channelId, cfg] of Object.entries(configs)) {
         vault.configs[channelId] = {
+          ...(vault.configs[channelId] || {}),
           accountHandle:
             cfg.accountHandle ?? vault.configs[channelId]?.accountHandle ?? '',
           webhookUrl:
@@ -763,24 +878,20 @@ async function startServer() {
       }
     }
 
-    vault.updatedAt = new Date().toISOString();
-    saveVault(vault);
+    saveTenantVault(tenant.tenantId, vault);
 
     const entries: Record<string, { configured: boolean; masked: string }> = {};
     for (const [k, encVal] of Object.entries(vault.secrets)) {
-      try {
-        const plain = decryptText(encVal);
-        entries[k] = {
-          configured: Boolean(plain.trim()),
-          masked: maskSecret(plain),
-        };
-      } catch {
-        entries[k] = { configured: false, masked: '' };
-      }
+      const plain = decryptForTenant(tenant.tenantId, encVal);
+      entries[k] = {
+        configured: Boolean(plain.trim()),
+        masked: maskSecret(plain),
+      };
     }
 
     res.json({
       ok: true,
+      tenantId: tenant.tenantId,
       updatedAt: vault.updatedAt,
       llmProvider: vault.llmProvider,
       llmModel: vault.llmModel,
@@ -790,14 +901,15 @@ async function startServer() {
     });
   });
 
-  // 3. Clear Specific Keys or Channel
+  // 3. Clear Specific Keys or Channel (Strictly Scoped to Logged-In Tenant)
   app.post('/api/vault/clear', (req, res) => {
+    const tenant = resolveRequestTenant(req);
     const { keyNames, channelId, clearAll } = req.body as {
       keyNames?: string[];
       channelId?: string;
       clearAll?: boolean;
     };
-    const vault = loadVault();
+    const vault = loadTenantVault(tenant.tenantId);
     if (clearAll) {
       vault.secrets = {};
       vault.configs = {};
@@ -811,9 +923,24 @@ async function startServer() {
         delete vault.configs[channelId];
       }
     }
-    vault.updatedAt = new Date().toISOString();
-    saveVault(vault);
-    res.json({ ok: true, updatedAt: vault.updatedAt });
+    saveTenantVault(tenant.tenantId, vault);
+    // Also clean legacy vault for admin_default if clearing channel
+    if (tenant.tenantId === 'admin_default') {
+      const legacy = loadVault();
+      if (clearAll) {
+        legacy.secrets = {};
+        legacy.configs = {};
+      } else {
+        if (Array.isArray(keyNames)) {
+          for (const k of keyNames) delete legacy.secrets[k];
+        }
+        if (channelId && legacy.configs[channelId]) {
+          delete legacy.configs[channelId];
+        }
+      }
+      saveVault(legacy);
+    }
+    res.json({ ok: true, tenantId: tenant.tenantId, updatedAt: vault.updatedAt });
   });
 
   // ============================================================================
@@ -907,7 +1034,25 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
         accounts: mergedAccounts,
       };
-      saveVault(vault);
+      // Mirror verified SMTP credentials into active tenant's isolated vault
+      const tenant = resolveRequestTenant(req);
+      const tVault = loadTenantVault(tenant.tenantId);
+      tVault.secrets['EMAIL_ACTIVE_PROVIDER'] = encryptForTenant(tenant.tenantId, 'smtp');
+      tVault.secrets['GMAIL_SMTP_USER'] = encryptForTenant(tenant.tenantId, cleanEmail);
+      tVault.secrets['GMAIL_SMTP_APP_PASSWORD'] = encryptForTenant(tenant.tenantId, cleanPass);
+      tVault.secrets['GMAIL_SMTP_HOST'] = encryptForTenant(tenant.tenantId, host);
+      tVault.configs['gmail'] = {
+        accountHandle: cleanEmail,
+        webhookUrl: '',
+        verified: true,
+        verifiedDetail: `Verified live via ${host}:${port}`,
+        updatedAt: new Date().toISOString(),
+        accounts: mergedAccounts,
+      };
+      saveTenantVault(tenant.tenantId, tVault);
+      if (tenant.tenantId === 'admin_default') {
+        saveVault(vault);
+      }
 
       return res.json({
         ok: true,
@@ -1084,7 +1229,19 @@ async function startServer() {
           .map((a) => ({ ...a, isPrimary: false })),
       ];
 
-      vault.configs['gmail'] = {
+      const tenant = resolveRequestTenant(req);
+      const tVault = loadTenantVault(tenant.tenantId);
+      tVault.secrets['EMAIL_ACTIVE_PROVIDER'] = encryptForTenant(tenant.tenantId, cleanProvider);
+      if (cleanProvider === 'resend') {
+        tVault.secrets['RESEND_API_KEY'] = encryptForTenant(tenant.tenantId, cleanKey);
+        tVault.secrets['RESEND_FROM_EMAIL'] = encryptForTenant(tenant.tenantId, cleanFrom);
+        tVault.secrets['RESEND_FROM_NAME'] = encryptForTenant(tenant.tenantId, cleanName);
+      } else {
+        tVault.secrets['BREVO_API_KEY'] = encryptForTenant(tenant.tenantId, cleanKey);
+        tVault.secrets['BREVO_FROM_EMAIL'] = encryptForTenant(tenant.tenantId, cleanFrom);
+        tVault.secrets['BREVO_FROM_NAME'] = encryptForTenant(tenant.tenantId, cleanName);
+      }
+      tVault.configs['gmail'] = {
         accountHandle: handleDisplay,
         webhookUrl: '',
         verified: true,
@@ -1092,8 +1249,20 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
         accounts: mergedAccounts,
       };
-      vault.updatedAt = new Date().toISOString();
-      saveVault(vault);
+      saveTenantVault(tenant.tenantId, tVault);
+
+      if (tenant.tenantId === 'admin_default') {
+        vault.configs['gmail'] = {
+          accountHandle: handleDisplay,
+          webhookUrl: '',
+          verified: true,
+          verifiedDetail,
+          updatedAt: new Date().toISOString(),
+          accounts: mergedAccounts,
+        };
+        vault.updatedAt = new Date().toISOString();
+        saveVault(vault);
+      }
 
       return res.json({
         ok: true,
@@ -1323,18 +1492,25 @@ async function startServer() {
   // 3b. REAL LIVE CHANNEL VERIFICATION ENDPOINT (Telnyx, WhatsApp, IG, FB, Maps)
   // ============================================================================
   app.post('/api/channels/verify-and-save', async (req, res) => {
-    const { toolId, accountHandle, webhookUrl, secrets } = req.body as {
+    const tenant = resolveRequestTenant(req);
+    const { toolId, accountHandle, webhookUrl, secrets, connectionMode } = req.body as {
       toolId: string;
       accountHandle?: string;
       webhookUrl?: string;
       secrets?: Record<string, string>;
+      connectionMode?: 'official_api' | 'inbound_webhook' | 'ultramsg_qr';
     };
 
-    const vault = loadVault();
+    const vault = loadTenantVault(tenant.tenantId);
     const getCandidateSecret = (keyName: string) => {
       const fromInput = secrets?.[keyName]?.trim();
       if (fromInput) return fromInput;
-      return getSecretPlain(keyName);
+      const fromTenant = getTenantSecretPlain(tenant.tenantId, keyName);
+      if (fromTenant) return fromTenant;
+      if (tenant.tenantId === 'admin_default') {
+        return getSecretPlain(keyName);
+      }
+      return '';
     };
 
     try {
@@ -1370,11 +1546,19 @@ async function startServer() {
           const currency = telnyxData?.data?.currency || 'USD';
           verifiedHandle = fromNum || verifiedHandle;
           verificationMessage = `Verified live with Official Telnyx V2 API (Account Balance: ${balance} ${currency}).`;
+        } else if (connectionMode === 'inbound_webhook') {
+          if (!verifiedHandle) {
+            return res.status(400).json({
+              ok: false,
+              error: 'Enter your Telnyx phone number (e.g. +13105550199) to activate Telnyx Webhook intake.',
+            });
+          }
+          verificationMessage = `Inbound Webhook active for Telnyx (${verifiedHandle}) · POST /api/webhooks/inbound/telnyx`;
         } else if (!cleanWebhookUrl) {
           return res.status(400).json({
             ok: false,
             error:
-              'Telnyx is NOT connected. Paste either your Official Telnyx V2 API Key (Tab 1) OR a live Make.com / n8n / Zapier Outbound Webhook URL (Tab 2).',
+              'Enter your Official Telnyx V2 API Key, an Outbound Webhook URL, or select Instant Inbound Webhook mode.',
           });
         }
       } else if (toolId === 'whatsapp') {
@@ -1445,11 +1629,19 @@ async function startServer() {
           verificationMessage = `Verified live with Ultramsg QR WhatsApp Gateway (${instPath}${
             statusVal ? ` · Status: ${statusVal}` : ''
           }).`;
+        } else if (connectionMode === 'inbound_webhook') {
+          if (!verifiedHandle) {
+            return res.status(400).json({
+              ok: false,
+              error: 'Enter your WhatsApp Business phone number (e.g. +13105550199) to activate WhatsApp Webhook intake.',
+            });
+          }
+          verificationMessage = `Inbound Webhook active for WhatsApp (${verifiedHandle}) · POST /api/webhooks/inbound/whatsapp`;
         } else if (!cleanWebhookUrl) {
           return res.status(400).json({
             ok: false,
             error:
-              'WhatsApp is NOT connected. Please enter your Official Meta WhatsApp Cloud API credentials (Tab 1), Ultramsg QR credentials, or a live Make.com / n8n / Zapier Outbound Webhook URL (Tab 2).',
+              'Enter your WhatsApp Cloud API credentials, Ultramsg QR credentials, or select Instant Inbound Webhook mode.',
           });
         }
       } else if (toolId === 'instagram') {
@@ -1477,11 +1669,19 @@ async function startServer() {
             });
           }
           verificationMessage = `Verified live with Official Meta Instagram Graph API (${verifiedHandle}).`;
+        } else if (connectionMode === 'inbound_webhook') {
+          if (!verifiedHandle) {
+            return res.status(400).json({
+              ok: false,
+              error: 'Enter your Instagram @handle (e.g. @yourbrokerage) to activate Instagram Webhook intake.',
+            });
+          }
+          verificationMessage = `Inbound Webhook active for Instagram (${verifiedHandle}) · POST /api/webhooks/inbound/instagram`;
         } else if (!cleanWebhookUrl) {
           return res.status(400).json({
             ok: false,
             error:
-              'Instagram is NOT connected. Paste either your Official Meta Instagram Graph Access Token (Tab 1) OR a live Make.com / n8n / Zapier Outbound Webhook URL (Tab 2).',
+              'Enter your Instagram Graph Access Token, connect Zorcha, or select Instant Inbound Webhook mode.',
           });
         }
       } else if (toolId === 'facebook') {
@@ -1509,11 +1709,19 @@ async function startServer() {
             });
           }
           verificationMessage = `Verified live with Official Facebook Graph API (Page: ${verifiedHandle}).`;
+        } else if (connectionMode === 'inbound_webhook') {
+          if (!verifiedHandle) {
+            return res.status(400).json({
+              ok: false,
+              error: 'Enter your Facebook Page name to activate Facebook Lead Ads Webhook intake.',
+            });
+          }
+          verificationMessage = `Inbound Webhook active for Facebook (${verifiedHandle}) · POST /api/webhooks/inbound/facebook`;
         } else if (!cleanWebhookUrl) {
           return res.status(400).json({
             ok: false,
             error:
-              'Facebook is NOT connected. Paste either your Official Facebook Page Access Token (Tab 1) OR a live Make.com / n8n / Zapier Outbound Webhook URL (Tab 2).',
+              'Enter your Facebook Page Access Token or select Instant Inbound Webhook mode.',
           });
         }
       } else if (toolId === 'google_maps') {
@@ -1691,12 +1899,12 @@ async function startServer() {
         });
       }
 
-      // Save only after live verification passes!
+      // Save strictly into this tenant's isolated AES-256-GCM encrypted vault!
       const encryptedForAccount: Record<string, string> = {};
       if (secrets && typeof secrets === 'object') {
         for (const [k, v] of Object.entries(secrets)) {
           if (typeof v === 'string' && v.trim()) {
-            const enc = encryptText(v.trim());
+            const enc = encryptForTenant(tenant.tenantId, v.trim());
             vault.secrets[k] = enc;
             encryptedForAccount[k] = enc;
           }
@@ -1735,28 +1943,29 @@ async function startServer() {
         webhookUrl: (webhookUrl || '').trim(),
         verified: true,
         verifiedDetail: verificationMessage,
+        authMethod: cleanWebhookUrl
+          ? 'n8n_webhook'
+          : secrets?.ULTRAMSG_TOKEN
+          ? 'ultramsg_qr'
+          : 'official_api',
         updatedAt: new Date().toISOString(),
         accounts: mergedAccounts,
       };
-      vault.updatedAt = new Date().toISOString();
-      saveVault(vault);
+      saveTenantVault(tenant.tenantId, vault);
 
       const entries: Record<string, { configured: boolean; masked: string }> =
         {};
       for (const [k, encVal] of Object.entries(vault.secrets)) {
-        try {
-          const plain = decryptText(encVal);
-          entries[k] = {
-            configured: Boolean(plain.trim()),
-            masked: maskSecret(plain),
-          };
-        } catch {
-          entries[k] = { configured: false, masked: '' };
-        }
+        const plain = decryptForTenant(tenant.tenantId, encVal);
+        entries[k] = {
+          configured: Boolean(plain.trim()),
+          masked: maskSecret(plain),
+        };
       }
 
       return res.json({
         ok: true,
+        tenantId: tenant.tenantId,
         verifiedHandle,
         verificationMessage,
         accounts: mergedAccounts,
@@ -1954,18 +2163,28 @@ async function startServer() {
       });
     }
 
-    // Normalize across standard JSON, Ultramsg ({ data: { from, pushname, body } }), ManyChat ({ first_name, last_name, whatsapp_phone }), and Meta/Zapier ({ full_name, phone_number })
+    // Normalize across standard JSON, Zorcha ({ instagram_username, dm_text, comment_text, mobile }), Ultramsg ({ data: { from, pushname, body } }), ManyChat ({ first_name, last_name, whatsapp_phone }), and Meta/Zapier ({ full_name, phone_number })
     const nestedData =
       rawBody.data && typeof rawBody.data === 'object' ? rawBody.data : {};
+    const zorchaHandleRaw = String(
+      rawBody.instagram_username ||
+        rawBody.ig_username ||
+        rawBody.username ||
+        nestedData.instagram_username ||
+        nestedData.username ||
+        ''
+    ).trim();
     const cleanName = String(
       rawBody.name ||
         rawBody.fullName ||
         rawBody.full_name ||
+        rawBody.subscriber_name ||
         (rawBody.first_name
           ? `${rawBody.first_name} ${rawBody.last_name || ''}`.trim()
           : '') ||
         nestedData.pushname ||
         nestedData.notifyName ||
+        (zorchaHandleRaw ? `@${zorchaHandleRaw.replace(/^@/, '')}` : '') ||
         ''
     ).trim();
 
@@ -1976,9 +2195,11 @@ async function startServer() {
     const cleanPhone = String(
       rawBody.phone ||
         rawBody.phone_number ||
+        rawBody.mobile ||
         rawBody.whatsapp_phone ||
         nestedData.from ||
         nestedData.author ||
+        (zorchaHandleRaw ? `@${zorchaHandleRaw.replace(/^@/, '')}` : '') ||
         ''
     )
       .replace(/@c\.us$/i, '')
@@ -2111,6 +2332,103 @@ async function startServer() {
     handleInboundWebhookRequest(req, res)
   );
 
+  app.post('/api/channels/test-inbound', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    const channelId = String(req.body?.channelId || 'website_leads').toLowerCase();
+    const accountHandle = String(req.body?.accountHandle || '').trim();
+
+    const samples: Record<
+      string,
+      { name: string; email: string; phone: string; source: string; propertyInterest: string; budget: string; notes: string }
+    > = {
+      whatsapp: {
+        name: 'Aarav Mehta',
+        email: 'aarav.mehta@example.com',
+        phone: '+91 98201 44910',
+        source: 'WhatsApp Business',
+        propertyInterest: 'Villa Solaris Promontory',
+        budget: '$5,200,000',
+        notes: `WhatsApp test inquiry sent to ${accountHandle || 'WhatsApp Business'}: "Hi, is Saturday 4 PM available for a private viewing?"`,
+      },
+      instagram: {
+        name: 'Sora Takahashi',
+        email: 'sora@studio-kengo.io',
+        phone: '@sora_takahashi',
+        source: 'Instagram DM',
+        propertyInterest: 'The Mercer Cast-Iron Penthouse',
+        budget: '$7,800,000',
+        notes: `Instagram DM test inquiry to ${accountHandle || '@instagram'}: "Saw your reel — please share floorplan & pricing."`,
+      },
+      facebook: {
+        name: 'Devon Mercer',
+        email: 'devon.mercer@example.com',
+        phone: '+1 415 990 1122',
+        source: 'Facebook Lead Ads',
+        propertyInterest: 'Point Dume Sanctuary',
+        budget: '$6,400,000',
+        notes: `Facebook Lead Form test submission on ${accountHandle || 'Facebook Page'}: Requested private brochure & broker callback.`,
+      },
+      website_leads: {
+        name: 'Clara Lindholm',
+        email: 'clara.lindholm@example.com',
+        phone: '+1 310 555 0194',
+        source: accountHandle ? `Website (${accountHandle})` : 'Agency Website',
+        propertyInterest: 'Villa Solaris Promontory',
+        budget: '$8,900,000',
+        notes: `Website inquiry test captured from ${accountHandle || 'agency website form'}.`,
+      },
+      telnyx: {
+        name: 'Marcus Bell',
+        email: 'marcus.bell@example.com',
+        phone: '+1 310 555 0144',
+        source: 'Telnyx SMS',
+        propertyInterest: 'Beverly Crest Modern Estate',
+        budget: '$4,950,000',
+        notes: `Inbound SMS test to ${accountHandle || 'Telnyx Number'}: "Interested in touring this weekend."`,
+      },
+    };
+
+    const sample = samples[channelId] || samples.website_leads;
+    const leadRecord: InboundWebsiteLeadRecord = {
+      id: `test_${channelId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: sample.name,
+      email: sample.email,
+      phone: sample.phone,
+      source: sample.source,
+      budget: sample.budget,
+      timeline: 'Immediate',
+      propertyInterest: sample.propertyInterest,
+      qualificationScore: 93,
+      status: 'AI Qualified',
+      assignedEmployeeId: 'marcus',
+      notes: sample.notes,
+      websiteDomain: accountHandle || sample.source,
+      receivedAtIso: new Date().toISOString(),
+    };
+
+    appendLeadToTenantWorkspace(tenant.tenantId, leadRecord);
+    if (tenant.tenantId === 'admin_default') {
+      inboundWebsiteLeads.unshift(leadRecord);
+      if (inboundWebsiteLeads.length > 100) inboundWebsiteLeads.pop();
+    }
+
+    recordWebhookDiagnosticEvent({
+      direction: 'INBOUND',
+      channelId,
+      endpointPath: `POST /api/webhooks/inbound/${channelId}`,
+      httpStatus: 200,
+      status: 'SUCCESS',
+      summary: `Test lead "${leadRecord.name}" delivered via ${sample.source}`,
+      rawPayload: leadRecord,
+    });
+
+    return res.json({
+      ok: true,
+      lead: leadRecord,
+      message: `Test ${sample.source} lead "${leadRecord.name}" delivered straight into your CRM table.`,
+    });
+  });
+
   app.post('/api/webhooks/inbound/:channelId', (req, res) =>
     handleInboundWebhookRequest(
       req,
@@ -2119,11 +2437,29 @@ async function startServer() {
     )
   );
 
-  app.get('/api/webhooks/website-leads', (_req, res) => {
+  app.get('/api/webhooks/website-leads', (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
+    const tenant = resolveRequestTenant(req);
+    const tenantWs = loadTenantWorkspace(tenant.tenantId);
+    const tenantCapturedLeads = Array.isArray(tenantWs?.leads) ? tenantWs.leads : [];
+
+    // Strict per-tenant isolation: non-admin tenants ONLY see leads inside their own tenant workspace
+    if (tenant.tenantId !== 'admin_default') {
+      return res.json({
+        ok: true,
+        leads: tenantCapturedLeads,
+      });
+    }
+
+    const mergedById = new Map<string, any>();
+    for (const item of [...tenantCapturedLeads, ...inboundWebsiteLeads]) {
+      if (item?.id && !mergedById.has(item.id)) {
+        mergedById.set(item.id, item);
+      }
+    }
     return res.json({
       ok: true,
-      leads: inboundWebsiteLeads,
+      leads: Array.from(mergedById.values()).slice(0, 100),
     });
   });
 
@@ -2179,19 +2515,34 @@ async function startServer() {
       },
       {
         channelId: 'instagram',
-        channelName: 'Instagram DM Automation',
-        inboundPath: '/api/webhooks/inbound/instagram',
-        alternatePath: '/api/webhooks/website-leads',
+        channelName: 'Instagram DM & Zorcha Automation',
+        inboundPath: '/api/webhooks/zorcha/instagram/<your-tenant-token>',
+        alternatePath: '/api/webhooks/inbound/instagram',
         method: 'POST',
-        expectedProviders: 'ManyChat Instagram Automation, Make.com, Zapier',
-        requiredFields: ['name (or first_name)', 'phone (or email)'],
-        optionalFields: ['propertyInterest', 'budget', 'notes'],
+        expectedProviders:
+          'Zorcha Flow Builder (Recommended), ManyChat Instagram Automation, Make.com, Zapier',
+        requiredFields: [
+          'instagram_username (or name / first_name)',
+          'phone (or email / message)',
+        ],
+        optionalFields: [
+          'keyword',
+          'flow_name',
+          'trigger_type',
+          'propertyInterest',
+          'budget',
+          'notes',
+        ],
         samplePayload: {
+          instagram_username: '@sora_takahashi',
           name: 'Sora Takahashi',
           email: 'sora@studio-kengo.io',
           phone: '+19174428810',
+          keyword: 'BROCHURE',
+          flow_name: 'Reel Comment-to-DM Capture',
+          message: 'Commented BROCHURE on The Mercer Cast-Iron Penthouse reel',
           propertyInterest: 'The Mercer Cast-Iron Penthouse',
-          source: 'Instagram DM',
+          source: 'Instagram (Zorcha)',
         },
       },
       {
@@ -2316,14 +2667,23 @@ async function startServer() {
 
   // 3c. Live API Key Auto-Detection & Real-Time Model Fetching Endpoint
   app.post('/api/ai/discover-models', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
     const { apiKey, preferredProvider, customBaseUrl } = req.body as {
       apiKey?: string;
       preferredProvider?: SupportedLlmProvider;
       customBaseUrl?: string;
     };
 
+    const tenantSavedKey = getTenantSecretPlain(
+      tenant.tenantId,
+      'CUSTOM_LLM_API_KEY'
+    );
+    const legacySavedKey =
+      tenant.tenantId === 'admin_default'
+        ? getSecretPlain('CUSTOM_LLM_API_KEY')
+        : '';
     const trimmedKey =
-      (apiKey || '').trim() || getSecretPlain('CUSTOM_LLM_API_KEY');
+      (apiKey || '').trim() || tenantSavedKey || legacySavedKey;
     if (!trimmedKey) {
       return res.status(400).json({
         ok: false,
@@ -2627,19 +2987,35 @@ async function startServer() {
       connectedTools,
     } = req.body;
 
-    const vault = loadVault();
+    const tenant = resolveRequestTenant(req);
+    const tenantVault = loadTenantVault(tenant.tenantId);
+    const legacyVault = tenant.tenantId === 'admin_default' ? loadVault() : null;
     const provider = ((req.headers['x-llm-provider'] as string) ||
-      vault.llmProvider ||
+      tenantVault.llmProvider ||
+      legacyVault?.llmProvider ||
       'openai') as SupportedLlmProvider;
     const model =
-      (req.headers['x-llm-model'] as string) || vault.llmModel || 'gpt-4o-mini';
+      (req.headers['x-llm-model'] as string) ||
+      tenantVault.llmModel ||
+      legacyVault?.llmModel ||
+      'gpt-4o-mini';
     const customBaseUrl =
-      (req.headers['x-llm-base-url'] as string) || vault.llmBaseUrl || '';
+      (req.headers['x-llm-base-url'] as string) ||
+      tenantVault.llmBaseUrl ||
+      legacyVault?.llmBaseUrl ||
+      '';
     const headerApiKey = (
       (req.headers['x-llm-api-key'] as string) || ''
     ).trim();
-    const vaultApiKey = getSecretPlain('CUSTOM_LLM_API_KEY');
-    const effectiveApiKey = headerApiKey || vaultApiKey;
+    const tenantVaultKey = getTenantSecretPlain(
+      tenant.tenantId,
+      'CUSTOM_LLM_API_KEY'
+    );
+    const legacyVaultKey =
+      tenant.tenantId === 'admin_default'
+        ? getSecretPlain('CUSTOM_LLM_API_KEY')
+        : '';
+    const effectiveApiKey = headerApiKey || tenantVaultKey || legacyVaultKey;
 
     const systemInstruction = `You are ${employeeName} (${employeeRole}) at Atelier Estate Brokerage.
 Persona & Instructions: ${systemPrompt || 'Helpful, concise, action-oriented AI employee.'}
@@ -2834,7 +3210,10 @@ User Request:
         if (fromClient && typeof fromClient.connected === 'boolean') {
           return fromClient.connected;
         }
-        return Boolean(vault.configs?.[id]?.verified);
+        return Boolean(
+          tenantVault.configs?.[id]?.verified ||
+            legacyVault?.configs?.[id]?.verified
+        );
       };
 
       let finalReply = parsed.reply || 'Task processed.';
@@ -2899,19 +3278,35 @@ User Request:
       currentCallerDraft,
     } = req.body;
 
-    const vault = loadVault();
+    const tenant = resolveRequestTenant(req);
+    const tenantVault = loadTenantVault(tenant.tenantId);
+    const legacyVault = tenant.tenantId === 'admin_default' ? loadVault() : null;
     const provider = ((req.headers['x-llm-provider'] as string) ||
-      vault.llmProvider ||
+      tenantVault.llmProvider ||
+      legacyVault?.llmProvider ||
       'openai') as SupportedLlmProvider;
     const model =
-      (req.headers['x-llm-model'] as string) || vault.llmModel || 'gpt-4o-mini';
+      (req.headers['x-llm-model'] as string) ||
+      tenantVault.llmModel ||
+      legacyVault?.llmModel ||
+      'gpt-4o-mini';
     const customBaseUrl =
-      (req.headers['x-llm-base-url'] as string) || vault.llmBaseUrl || '';
+      (req.headers['x-llm-base-url'] as string) ||
+      tenantVault.llmBaseUrl ||
+      legacyVault?.llmBaseUrl ||
+      '';
     const headerApiKey = (
       (req.headers['x-llm-api-key'] as string) || ''
     ).trim();
-    const vaultApiKey = getSecretPlain('CUSTOM_LLM_API_KEY');
-    const effectiveApiKey = headerApiKey || vaultApiKey;
+    const tenantVaultKey = getTenantSecretPlain(
+      tenant.tenantId,
+      'CUSTOM_LLM_API_KEY'
+    );
+    const legacyVaultKey =
+      tenant.tenantId === 'admin_default'
+        ? getSecretPlain('CUSTOM_LLM_API_KEY')
+        : '';
+    const effectiveApiKey = headerApiKey || tenantVaultKey || legacyVaultKey;
 
     const systemInstruction = `You are ${employeeName || 'Clara Sterling'}, ${
       employeeRole || 'AI Voice Receptionist'
@@ -2996,19 +3391,35 @@ Caller Just Said:
       });
     }
 
-    const vault = loadVault();
+    const tenant = resolveRequestTenant(req);
+    const tenantVault = loadTenantVault(tenant.tenantId);
+    const legacyVault = tenant.tenantId === 'admin_default' ? loadVault() : null;
     const provider = ((req.headers['x-llm-provider'] as string) ||
-      vault.llmProvider ||
+      tenantVault.llmProvider ||
+      legacyVault?.llmProvider ||
       'openai') as SupportedLlmProvider;
     const model =
-      (req.headers['x-llm-model'] as string) || vault.llmModel || 'gpt-4o-mini';
+      (req.headers['x-llm-model'] as string) ||
+      tenantVault.llmModel ||
+      legacyVault?.llmModel ||
+      'gpt-4o-mini';
     const customBaseUrl =
-      (req.headers['x-llm-base-url'] as string) || vault.llmBaseUrl || '';
+      (req.headers['x-llm-base-url'] as string) ||
+      tenantVault.llmBaseUrl ||
+      legacyVault?.llmBaseUrl ||
+      '';
     const headerApiKey = (
       (req.headers['x-llm-api-key'] as string) || ''
     ).trim();
-    const vaultApiKey = getSecretPlain('CUSTOM_LLM_API_KEY');
-    const effectiveApiKey = headerApiKey || vaultApiKey;
+    const tenantVaultKey = getTenantSecretPlain(
+      tenant.tenantId,
+      'CUSTOM_LLM_API_KEY'
+    );
+    const legacyVaultKey =
+      tenant.tenantId === 'admin_default'
+        ? getSecretPlain('CUSTOM_LLM_API_KEY')
+        : '';
+    const effectiveApiKey = headerApiKey || tenantVaultKey || legacyVaultKey;
 
     const systemInstruction = `You are Aria Rostova, AI Chief of Staff & Senior Lead Intelligence Analyst at Atelier Estate Brokerage.
 Analyze the provided real estate lead's complete CRM profile, chat logs, bot activity logs, scheduled reminders, and past email history.
@@ -3410,15 +3821,39 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 </html>`);
   });
 
-  // 7. Outbound Channel Dispatch (Official APIs / Simple Direct 1-Click Mode / QR / Webhook)
+  // 7. Outbound Channel Dispatch (Per-Tenant Encrypted Vault -> Private VPS n8n Engine -> Direct API Fallback)
   app.post('/api/channels/dispatch', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
     const { channelId, recipient, messageBody, webhookUrl } = req.body;
+
+    const getScopedSecret = (keyName: string): string => {
+      const tenantPlain = getTenantSecretPlain(tenant.tenantId, keyName);
+      if (tenantPlain) return tenantPlain;
+      if (tenant.tenantId === 'admin_default') {
+        return getSecretPlain(keyName);
+      }
+      return '';
+    };
 
     try {
       if (channelId === 'telnyx') {
-        const telnyxKey = getSecretPlain('TELNYX_API_KEY');
-        const fromNumber = getSecretPlain('TELNYX_FROM_NUMBER');
+        const telnyxKey = getScopedSecret('TELNYX_API_KEY');
+        const fromNumber = getScopedSecret('TELNYX_FROM_NUMBER');
         if (telnyxKey && fromNumber && recipient) {
+          // Try private zero-log VPS n8n workflow first
+          const n8nTry = await dispatchThroughPrivateN8n(
+            'atelier-outbound-telnyx',
+            tenant.tenantId,
+            { apiKey: telnyxKey, fromNumber, recipient, messageBody }
+          );
+          if (n8nTry.usedN8n && n8nTry.ok) {
+            return res.json({
+              ok: true,
+              mode: 'LIVE_VPS_N8N_TELNYX',
+              detail: `✅ Sent live SMS to ${recipient} via Embedded VPS n8n Engine (Zero-Log Isolated Tenant Vault).`,
+            });
+          }
+
           const telnyxResp = await fetch('https://api.telnyx.com/v2/messages', {
             method: 'POST',
             headers: {
@@ -3453,9 +3888,29 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       }
 
       if (channelId === 'whatsapp') {
-        const waToken = getSecretPlain('WHATSAPP_ACCESS_TOKEN');
-        const phoneId = getSecretPlain('WHATSAPP_PHONE_NUMBER_ID');
+        const waToken = getScopedSecret('WHATSAPP_ACCESS_TOKEN');
+        const phoneId = getScopedSecret('WHATSAPP_PHONE_NUMBER_ID');
         if (waToken && phoneId && recipient) {
+          const cleanTo = recipient.replace(/[^0-9]/g, '');
+          // Try private zero-log VPS n8n workflow first
+          const n8nTry = await dispatchThroughPrivateN8n(
+            'atelier-outbound-whatsapp',
+            tenant.tenantId,
+            {
+              accessToken: waToken,
+              phoneNumberId: phoneId,
+              recipient: cleanTo,
+              messageBody,
+            }
+          );
+          if (n8nTry.usedN8n && n8nTry.ok) {
+            return res.json({
+              ok: true,
+              mode: 'LIVE_VPS_N8N_WHATSAPP',
+              detail: `✅ Sent live WhatsApp message to ${recipient} via Embedded VPS n8n Engine (Zero-Log Tenant Isolation).`,
+            });
+          }
+
           const waResp = await fetch(
             `https://graph.facebook.com/v19.0/${phoneId}/messages`,
             {
@@ -3466,7 +3921,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
               },
               body: JSON.stringify({
                 messaging_product: 'whatsapp',
-                to: recipient.replace(/[^0-9]/g, ''),
+                to: cleanTo,
                 type: 'text',
                 text: { body: messageBody },
               }),
@@ -3485,15 +3940,14 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           return res.status(400).json({
             ok: false,
             mode: 'WHATSAPP_ERROR',
-            detail: `❌ Official Meta WhatsApp Cloud API error: ${
-              data?.error?.message ||
-              'WhatsApp Graph API rejected request. Check your token.'
+            detail: `❌ Meta WhatsApp Cloud API error: ${
+              data?.error?.message || 'Check your WhatsApp connection.'
             }`,
           });
         }
 
-        const ultramsgInstance = getSecretPlain('ULTRAMSG_INSTANCE_ID');
-        const ultramsgToken = getSecretPlain('ULTRAMSG_TOKEN');
+        const ultramsgInstance = getScopedSecret('ULTRAMSG_INSTANCE_ID');
+        const ultramsgToken = getScopedSecret('ULTRAMSG_TOKEN');
         if (ultramsgInstance && ultramsgToken && recipient) {
           const cleanInst = ultramsgInstance.replace(/^instance/i, '');
           const instPath = `instance${cleanInst}`;
@@ -3533,6 +3987,112 @@ ${JSON.stringify(reminderItems, null, 2)}`;
                   )
             }`,
           });
+        }
+      }
+
+      if (channelId === 'instagram' || channelId === 'facebook') {
+        const metaToken =
+          channelId === 'instagram'
+            ? getScopedSecret('INSTAGRAM_ACCESS_TOKEN')
+            : getScopedSecret('FACEBOOK_PAGE_ACCESS_TOKEN');
+        if (metaToken && recipient) {
+          const n8nTry = await dispatchThroughPrivateN8n(
+            'atelier-outbound-meta-dm',
+            tenant.tenantId,
+            {
+              channelId,
+              accessToken: metaToken,
+              recipient,
+              messageBody,
+            }
+          );
+          if (n8nTry.usedN8n && n8nTry.ok) {
+            return res.json({
+              ok: true,
+              mode: `LIVE_VPS_N8N_${channelId.toUpperCase()}`,
+              detail: `✅ Sent live ${channelId} message to ${recipient} via Embedded VPS n8n Engine (Zero-Log Tenant Isolation).`,
+            });
+          }
+
+          const dmResp = await fetch('https://graph.facebook.com/v19.0/me/messages', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${metaToken}`,
+            },
+            body: JSON.stringify({
+              messaging_type: 'RESPONSE',
+              recipient: { id: recipient },
+              message: { text: messageBody },
+            }),
+          });
+          const dmData = await dmResp.json().catch(() => ({}));
+          if (dmResp.ok) {
+            return res.json({
+              ok: true,
+              mode: `LIVE_${channelId.toUpperCase()}_META_OAUTH`,
+              detail: `✅ Sent live ${channelId} message via Meta Graph API (Message ID: ${
+                dmData?.message_id || 'sent'
+              })`,
+            });
+          }
+          return res.status(400).json({
+            ok: false,
+            mode: 'META_DM_ERROR',
+            detail: `❌ Meta Graph API error: ${
+              dmData?.error?.message ||
+              'Recipient ID must be a valid Meta PSID/IGSID.'
+            }`,
+          });
+        }
+
+        // Zorcha Outbound Webhook Dispatch for Instagram (when configured in tenant vault)
+        if (channelId === 'instagram') {
+          const zorchaTenantVault = loadTenantVault(tenant.tenantId);
+          const zorchaOutboundUrl =
+            getScopedSecret('ZORCHA_OUTBOUND_WEBHOOK_URL') ||
+            zorchaTenantVault.configs?.zorcha_instagram?.zorchaOutboundWebhookUrl ||
+            '';
+          if (zorchaOutboundUrl && zorchaOutboundUrl.startsWith('http')) {
+            const zorchaApiKey = getScopedSecret('ZORCHA_API_KEY');
+            const zorchaSecret = getScopedSecret('ZORCHA_WEBHOOK_SECRET');
+            const zHeaders: Record<string, string> = {
+              'Content-Type': 'application/json',
+            };
+            if (zorchaApiKey) zHeaders['Authorization'] = `Bearer ${zorchaApiKey}`;
+            if (zorchaSecret) zHeaders['X-Zorcha-Secret'] = zorchaSecret;
+
+            const zResp = await fetch(zorchaOutboundUrl, {
+              method: 'POST',
+              headers: zHeaders,
+              body: JSON.stringify({
+                provider: 'zorcha',
+                channelId: 'instagram',
+                accountHandle:
+                  zorchaTenantVault.configs?.zorcha_instagram?.accountHandle || '',
+                flowName:
+                  zorchaTenantVault.configs?.zorcha_instagram?.zorchaFlowName || '',
+                recipient,
+                instagram_username: recipient,
+                messageBody,
+                message: messageBody,
+                timestamp: new Date().toISOString(),
+              }),
+            });
+
+            if (zResp.ok) {
+              return res.json({
+                ok: true,
+                mode: 'LIVE_ZORCHA_INSTAGRAM_WEBHOOK',
+                detail: `✅ Dispatched Instagram message to ${recipient} via Zorcha Outbound Webhook (HTTP ${zResp.status})`,
+              });
+            }
+            return res.status(400).json({
+              ok: false,
+              mode: 'ZORCHA_WEBHOOK_ERROR',
+              detail: `❌ Zorcha Outbound Webhook returned HTTP ${zResp.status}`,
+            });
+          }
         }
       }
 
@@ -3612,6 +4172,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
   interface B2BPortalState {
     masterAdminKey: string;
+    temporaryLicenseSeeded?: boolean;
     settings: {
       brandName: string;
       tagline: string;
@@ -3625,6 +4186,22 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     enquiries: B2BEnquiryRecord[];
   }
 
+  function createTemporaryClientLicense(): B2BClientLicense {
+    return {
+      id: 'lic_temporary',
+      agencyName: 'Temporary Workspace',
+      clientName: 'Temporary User',
+      clientEmail: 'temporary',
+      licenseKey: 'temporary',
+      planTier: 'Growth',
+      billingCycle: 'Monthly',
+      status: 'ACTIVE',
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86400000 * 7).toISOString(),
+      notes: 'Temporary client sign-in (expires in 7 days; suspend or delete anytime in Developer Panel).',
+    };
+  }
+
   function loadB2BPortalState(): B2BPortalState {
     const vault = loadVault() as any;
     const connectedWa = (
@@ -3634,6 +4211,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     if (!vault.b2bPortal) {
       vault.b2bPortal = {
         masterAdminKey: 'ADMIN-ESTATE-2026',
+        temporaryLicenseSeeded: true,
         settings: {
           brandName: 'Atelier Estate AI',
           tagline: 'Autonomous 24/7 Real Estate AI Workforce & Omnichannel CRM',
@@ -3647,7 +4225,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           backendUrl: '',
           requireLicenseLock: true,
         },
-        licenses: [],
+        licenses: [createTemporaryClientLicense()],
         enquiries: [],
       };
       saveVault(vault);
@@ -3673,6 +4251,24 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           vault.b2bPortal.licenses = filteredLic;
           dirty = true;
         }
+      } else {
+        vault.b2bPortal.licenses = [];
+        dirty = true;
+      }
+      if (!vault.b2bPortal.temporaryLicenseSeeded) {
+        const hasTemp = vault.b2bPortal.licenses.some(
+          (l: any) =>
+            l.id === 'lic_temporary' ||
+            String(l.licenseKey || '').toLowerCase() === 'temporary'
+        );
+        if (!hasTemp) {
+          vault.b2bPortal.licenses = [
+            createTemporaryClientLicense(),
+            ...vault.b2bPortal.licenses,
+          ];
+        }
+        vault.b2bPortal.temporaryLicenseSeeded = true;
+        dirty = true;
       }
       if (Array.isArray(vault.b2bPortal.enquiries)) {
         const filteredEnq = vault.b2bPortal.enquiries.filter(
@@ -3977,21 +4573,39 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     });
   });
 
-  // Backend Workspace State Persistence (AI Employees, Human Agents, Properties, Leads, Reminders)
-  app.get('/api/brokerage/workspace', (_req, res) => {
-    const vault = loadVault() as any;
-    res.json({
+  // Backend Workspace State Persistence (Strictly Isolated Per Tenant!)
+  app.get('/api/brokerage/workspace', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    const isolatedWs = loadTenantWorkspace(tenant.tenantId);
+    if (isolatedWs) {
+      return res.json({
+        ok: true,
+        tenantId: tenant.tenantId,
+        workspace: isolatedWs,
+      });
+    }
+    if (tenant.tenantId === 'admin_default') {
+      const vault = loadVault() as any;
+      return res.json({
+        ok: true,
+        tenantId: tenant.tenantId,
+        workspace: vault.brokerageWorkspace || null,
+      });
+    }
+    return res.json({
       ok: true,
-      workspace: vault.brokerageWorkspace || null,
+      tenantId: tenant.tenantId,
+      workspace: null,
     });
   });
 
   app.post('/api/brokerage/workspace', (req, res) => {
+    const tenant = resolveRequestTenant(req);
     const { employees, humanAgents, properties, leads, reminders, scheduledMeetings } =
       req.body || {};
-    const vault = loadVault() as any;
-    vault.brokerageWorkspace = {
-      ...(vault.brokerageWorkspace || {}),
+    const existing = loadTenantWorkspace(tenant.tenantId) || {};
+    const nextWs = {
+      ...existing,
       ...(Array.isArray(employees) ? { employees } : {}),
       ...(Array.isArray(humanAgents) ? { humanAgents } : {}),
       ...(Array.isArray(properties) ? { properties } : {}),
@@ -4000,10 +4614,18 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       ...(Array.isArray(scheduledMeetings) ? { scheduledMeetings } : {}),
       updatedAt: new Date().toISOString(),
     };
-    saveVault(vault);
+    saveTenantWorkspace(tenant.tenantId, nextWs);
+
+    if (tenant.tenantId === 'admin_default') {
+      const vault = loadVault() as any;
+      vault.brokerageWorkspace = nextWs;
+      saveVault(vault);
+    }
+
     res.json({
       ok: true,
-      updatedAt: vault.brokerageWorkspace.updatedAt,
+      tenantId: tenant.tenantId,
+      updatedAt: nextWs.updatedAt,
     });
   });
 
@@ -4277,6 +4899,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     // 1. Check Master Admin Key
     if (cleanKey === state.masterAdminKey) {
       const sessionPayload = {
+        tenantId: 'admin_default',
         role: 'ADMIN' as const,
         agencyName: `${state.settings.brandName} (Admin)`,
         clientName: 'Brokerage Owner',
@@ -4285,10 +4908,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         planTier: 'Enterprise',
         issuedAt: Date.now(),
       };
+      const signedToken = signTenantSession(sessionPayload);
+      setTenantSessionCookie(res, signedToken);
       return res.json({
         ok: true,
         role: 'ADMIN',
-        token: signSessionToken(sessionPayload),
+        token: signedToken,
         session: sessionPayload,
       });
     }
@@ -4339,7 +4964,9 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     matched.lastLoginAt = new Date().toISOString();
     saveB2BPortalState(state);
 
+    const tenantId = deriveTenantIdFromLicense(matched.licenseKey, 'CLIENT');
     const sessionPayload = {
+      tenantId,
       role: 'CLIENT' as const,
       agencyName: matched.agencyName,
       clientName: matched.clientName,
@@ -4348,12 +4975,192 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       planTier: matched.planTier,
       issuedAt: Date.now(),
     };
+    const signedToken = signTenantSession(sessionPayload);
+    setTenantSessionCookie(res, signedToken);
+
+    upsertTenantAccount({
+      tenantId,
+      email: matched.clientEmail.toLowerCase(),
+      agencyName: matched.agencyName,
+      clientName: matched.clientName,
+      role: 'CLIENT',
+      licenseKey: matched.licenseKey,
+      planTier: matched.planTier,
+      createdAt: matched.createdAt || new Date().toISOString(),
+      lastLoginAt: new Date().toISOString(),
+    });
 
     return res.json({
       ok: true,
       role: 'CLIENT',
-      token: signSessionToken(sessionPayload),
+      token: signedToken,
       session: sessionPayload,
+    });
+  });
+
+  // 2B. Email + Password Tenant Registration (Activated with License Key -> Private Isolated Workspace)
+  app.post('/api/auth/tenant-register', (req, res) => {
+    const { email, password, licenseKey, agencyName, clientName } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+    const cleanKey = String(licenseKey || '').trim();
+
+    if (!cleanEmail || !cleanEmail.includes('@') || cleanPassword.length < 8) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Please enter a valid work email and a password of at least 8 characters.',
+      });
+    }
+    if (!cleanKey) {
+      return res.status(400).json({
+        ok: false,
+        error: 'An active License Key is required to provision a private tenant account.',
+      });
+    }
+
+    const state = loadB2BPortalState();
+    const isMaster = cleanKey === state.masterAdminKey;
+    const matched = isMaster
+      ? null
+      : state.licenses.find(
+          (l) => l.licenseKey.toUpperCase() === cleanKey.toUpperCase() && l.status === 'ACTIVE'
+        );
+
+    if (!isMaster && !matched) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Invalid or suspended License Key.',
+      });
+    }
+
+    const role: 'ADMIN' | 'CLIENT' = isMaster ? 'ADMIN' : 'CLIENT';
+    const tenantId = deriveTenantIdFromLicense(cleanKey, role);
+    const { salt, hash } = hashPassword(cleanPassword);
+
+    const finalAgency =
+      String(agencyName || '').trim() ||
+      matched?.agencyName ||
+      `${state.settings.brandName} (Admin)`;
+    const finalClient =
+      String(clientName || '').trim() || matched?.clientName || 'Account Owner';
+    const finalTier = matched?.planTier || 'Enterprise';
+
+    upsertTenantAccount({
+      tenantId,
+      email: cleanEmail,
+      agencyName: finalAgency,
+      clientName: finalClient,
+      role,
+      licenseKey: cleanKey,
+      planTier: finalTier,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: new Date().toISOString(),
+      lastLoginAt: new Date().toISOString(),
+    });
+
+    const sessionPayload = {
+      tenantId,
+      role,
+      agencyName: finalAgency,
+      clientName: finalClient,
+      clientEmail: cleanEmail,
+      licenseKey: cleanKey,
+      planTier: finalTier,
+      issuedAt: Date.now(),
+    };
+    const signedToken = signTenantSession(sessionPayload);
+    setTenantSessionCookie(res, signedToken);
+
+    return res.json({
+      ok: true,
+      role,
+      token: signedToken,
+      session: sessionPayload,
+    });
+  });
+
+  // 2C. Email + Password Tenant Sign-In (Zero License Re-Typing After First Setup)
+  app.post('/api/auth/tenant-login', (req, res) => {
+    const { email, password } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+
+    if (!cleanEmail || !cleanPassword) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Please enter both your email and password.',
+      });
+    }
+
+    const accounts = loadTenantAccounts();
+    const acct = accounts.find((a) => a.email.toLowerCase() === cleanEmail);
+    if (!acct || !acct.passwordSalt || !acct.passwordHash) {
+      return res.status(401).json({
+        ok: false,
+        error:
+          'No password-registered account found for this email. Use "Create Account" with your License Key first.',
+      });
+    }
+
+    if (!verifyPassword(cleanPassword, acct.passwordSalt, acct.passwordHash)) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Incorrect email or password.',
+      });
+    }
+
+    // Verify license is still ACTIVE
+    const state = loadB2BPortalState();
+    if (acct.role !== 'ADMIN') {
+      const lic = state.licenses.find(
+        (l) => l.licenseKey.toUpperCase() === acct.licenseKey.toUpperCase()
+      );
+      if (!lic || lic.status !== 'ACTIVE') {
+        return res.status(403).json({
+          ok: false,
+          error: 'Your agency license is currently suspended or inactive.',
+        });
+      }
+    }
+
+    upsertTenantAccount({
+      ...acct,
+      lastLoginAt: new Date().toISOString(),
+    });
+
+    const sessionPayload = {
+      tenantId: acct.tenantId,
+      role: acct.role,
+      agencyName: acct.agencyName,
+      clientName: acct.clientName,
+      clientEmail: acct.email,
+      licenseKey: acct.licenseKey,
+      planTier: acct.planTier,
+      issuedAt: Date.now(),
+    };
+    const signedToken = signTenantSession(sessionPayload);
+    setTenantSessionCookie(res, signedToken);
+
+    return res.json({
+      ok: true,
+      role: acct.role,
+      token: signedToken,
+      session: sessionPayload,
+    });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    clearTenantSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    res.json({
+      ok: true,
+      tenant,
+      encryptionStandard: 'Per-Tenant Derived AES-256-GCM',
     });
   });
 
@@ -4379,7 +5186,11 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     return res.json({ ok: true, session: payload });
   });
 
-  app.get('/api/admin/portal-data', (_req, res) => {
+  app.get('/api/admin/portal-data', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
     const state = loadB2BPortalState();
     res.json({
       ok: true,
@@ -4391,6 +5202,10 @@ ${JSON.stringify(reminderItems, null, 2)}`;
   });
 
   app.post('/api/admin/settings', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
     const { settings, masterAdminKey } = req.body || {};
     const state = loadB2BPortalState();
     if (settings && typeof settings === 'object') {
@@ -4411,6 +5226,10 @@ ${JSON.stringify(reminderItems, null, 2)}`;
   });
 
   app.post('/api/admin/licenses/create', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
     const {
       agencyName,
       clientName,
@@ -4507,6 +5326,10 @@ ${JSON.stringify(reminderItems, null, 2)}`;
   });
 
   app.post('/api/admin/licenses/toggle', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
     const { licenseId, action } = req.body || {};
     const state = loadB2BPortalState();
 
@@ -4530,6 +5353,10 @@ ${JSON.stringify(reminderItems, null, 2)}`;
   });
 
   app.post('/api/admin/enquiries/status', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
     const { enquiryId, status } = req.body || {};
     const state = loadB2BPortalState();
     state.enquiries = state.enquiries.map((e) =>
@@ -4541,6 +5368,210 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       enquiries: state.enquiries,
     });
   });
+
+  // ============================================================================
+  // 8B. ISOLATED PER-TENANT WORKSPACE PERSISTENCE (Client A Never Sees Client B)
+  // ============================================================================
+  app.get('/api/tenant/workspace', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    const workspace = loadTenantWorkspace(tenant.tenantId);
+    res.json({
+      ok: true,
+      tenantId: tenant.tenantId,
+      workspace,
+    });
+  });
+
+  app.post('/api/tenant/workspace', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    const payload = req.body && typeof req.body === 'object' ? req.body : {};
+    saveTenantWorkspace(tenant.tenantId, payload);
+    res.json({
+      ok: true,
+      tenantId: tenant.tenantId,
+      savedAt: new Date().toISOString(),
+    });
+  });
+
+  // ============================================================================
+  // 9. ADMIN VPS & EMBEDDED N8N ENGINE ORCHESTRATOR ROUTES (ADMIN ROLE ONLY)
+  // ============================================================================
+  app.get('/api/admin/n8n/status', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const dashboard = await getN8nEngineDashboardData();
+    const isolation = getTenantIsolationSummary();
+    const baseUrl =
+      String(process.env.APP_URL || '')
+        .trim()
+        .replace(/\/+$/, '') ||
+      `${req.protocol}://${req.headers.host || 'localhost:3000'}`;
+
+    res.json({
+      ok: true,
+      ...dashboard,
+      isolation,
+      metaOAuth: {
+        configured: Boolean(
+          process.env.META_APP_ID && process.env.META_APP_SECRET
+        ),
+        callbackUrl: `${baseUrl}/api/oauth/meta/callback`,
+        webhookUrl: `${baseUrl}/api/meta/webhook`,
+        webhookVerifyToken:
+          process.env.META_WEBHOOK_VERIFY_TOKEN || 'atelier_meta_verify_2026',
+      },
+    });
+  });
+
+  app.post('/api/admin/n8n/config', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const { internalUrl, editorUrl, apiKey, autoSync } = req.body || {};
+
+    if (internalUrl && !/^https?:\/\//i.test(String(internalUrl).trim())) {
+      return res.status(400).json({
+        ok: false,
+        error: 'n8n Server / Internal URL must start with http:// or https://.',
+      });
+    }
+    if (
+      editorUrl &&
+      !/^(https?:\/\/|\/)/i.test(String(editorUrl).trim())
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: 'n8n Visual Editor URL must start with https://, http://, or /n8n/.',
+      });
+    }
+
+    const saved = saveAdminN8nPluginConfig({
+      internalUrl: typeof internalUrl === 'string' ? internalUrl : undefined,
+      editorUrl: typeof editorUrl === 'string' ? editorUrl : undefined,
+      apiKey: typeof apiKey === 'string' ? apiKey : undefined,
+    });
+
+    let syncResult = null;
+    if (autoSync !== false && saved.internalUrl && saved.hasApiKey) {
+      syncResult = await syncPrebuiltWorkflowsToN8n();
+    }
+
+    const dashboard = await getN8nEngineDashboardData();
+    return res.json({
+      ok: true,
+      message: syncResult
+        ? syncResult.message
+        : 'Saved n8n plugin settings securely in the encrypted Admin vault.',
+      syncResult,
+      ...dashboard,
+    });
+  });
+
+  app.post('/api/admin/n8n/sync-workflows', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const result = await syncPrebuiltWorkflowsToN8n();
+    res.json(result);
+  });
+
+  app.post('/api/admin/n8n/test-bridge', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const ping = await dispatchThroughPrivateN8n(
+      'atelier-inbound-router',
+      'admin_health_probe',
+      {
+        channelId: 'diagnostic',
+        leadId: `probe_${Date.now()}`,
+        dryRun: true,
+      }
+    );
+    res.json({
+      ok: ping.ok,
+      usedN8n: ping.usedN8n,
+      status: ping.status || null,
+      detail: ping.detail,
+    });
+  });
+
+  app.get('/api/admin/vps-bundle', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    res.json({
+      ok: true,
+      files: readVpsBundleFiles(),
+    });
+  });
+
+  app.post('/api/internal/n8n/inbound-ack', (req, res) => {
+    const expected = String(
+      process.env.N8N_SHARED_SECRET ||
+        process.env.VAULT_ENCRYPTION_SECRET ||
+        'atelier-internal-n8n-hmac-secret'
+    ).trim();
+    const provided = String(req.headers['x-atelier-internal-secret'] || '').trim();
+    if (expected && provided && provided !== expected) {
+      return res.status(403).json({ ok: false, error: 'Invalid internal secret' });
+    }
+    return res.json({
+      ok: true,
+      acknowledgedAt: new Date().toISOString(),
+      tenantId: req.body?.tenantId || null,
+    });
+  });
+
+  registerLeadIntakeAndWhatsAppRoutes(app, {
+    callLlmJson: (params) =>
+      callUniversalLlmJson({
+        provider: params.provider as SupportedLlmProvider,
+        model: params.model,
+        apiKey: params.apiKey,
+        customBaseUrl: params.customBaseUrl,
+        systemInstruction: params.systemInstruction,
+        userPrompt: params.userPrompt,
+      }),
+    getLegacyAdminLlm: () => {
+      const legacy = loadVault();
+      return {
+        provider: legacy.llmProvider || 'openai',
+        model: legacy.llmModel || 'gpt-4o-mini',
+        baseUrl: legacy.llmBaseUrl || '',
+        apiKey: getSecretPlain('CUSTOM_LLM_API_KEY'),
+      };
+    },
+  });
+
+  registerInstagramChannelRoutes(app, {
+    callLlmJson: (params) =>
+      callUniversalLlmJson({
+        provider: params.provider as SupportedLlmProvider,
+        model: params.model,
+        apiKey: params.apiKey,
+        customBaseUrl: params.customBaseUrl,
+        systemInstruction: params.systemInstruction,
+        userPrompt: params.userPrompt,
+      }),
+    getLegacyAdminLlm: () => {
+      const legacy = loadVault();
+      return {
+        provider: legacy.llmProvider || 'openai',
+        model: legacy.llmModel || 'gpt-4o-mini',
+        baseUrl: legacy.llmBaseUrl || '',
+        apiKey: getSecretPlain('CUSTOM_LLM_API_KEY'),
+      };
+    },
+  });
+
+  registerPublicLegalPages(app);
 
   if (process.env.NODE_ENV !== 'production') {
     const vitePromise = createViteServer({
@@ -4565,6 +5596,15 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Atelier Estate server running on http://localhost:${PORT}`);
+    // Auto-provision the 4 embedded zero-log workflows into private n8n on VPS boot
+    const bootN8nCfg = getAdminN8nPluginConfig();
+    if (bootN8nCfg.internalUrl && bootN8nCfg.hasApiKey) {
+      setTimeout(() => {
+        void syncPrebuiltWorkflowsToN8n().then((r) => {
+          console.log(`[n8n Auto-Provision] ${r.message}`);
+        });
+      }, 4500);
+    }
   });
 }
 

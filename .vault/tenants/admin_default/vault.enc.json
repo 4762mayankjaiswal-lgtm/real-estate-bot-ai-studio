@@ -1,0 +1,15 @@
+{
+  "tenantId": "admin_default",
+  "updatedAt": "2026-12-06T14:36:14.883Z",
+  "llmProvider": "gemini",
+  "llmModel": "gemini-2.5-flash",
+  "llmBaseUrl": "",
+  "secrets": {},
+  "configs": {
+    "zorcha_instagram": {
+      "zorchaWebhookToken": "zrc_bd374d029a2fca4bc5b2398ecd73",
+      "authMethod": "zorcha",
+      "updatedAt": "2026-12-06T14:29:10.153Z"
+    }
+  }
+}

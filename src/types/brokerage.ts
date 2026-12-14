@@ -225,6 +225,17 @@ export interface PropertyListing {
   showingSlots: string[];
 }
 
+export interface MatchedPropertySummary {
+  id: string;
+  title: string;
+  neighborhood: string;
+  priceFormatted: string;
+  beds: number;
+  baths: number;
+  matchScore: number;
+  reason: string;
+}
+
 export interface ClientLead {
   id: string;
   name: string;
@@ -247,6 +258,8 @@ export interface ClientLead {
   lastContacted: string;
   notes: string;
   aiAnalysis?: LeadAiAnalysis;
+  matchedProperties?: MatchedPropertySummary[];
+  suggestedReply?: string;
 }
 
 export interface ToolConnection {

@@ -30,6 +30,7 @@ import pacificBluffImg from '../assets/images/listing_pacific_bluff_179463928949
 import beaconTownhouseImg from '../assets/images/listing_beacon_townhouse_1794639290786.jpg';
 
 export interface ActiveLicenseSession {
+  tenantId?: string;
   role: 'ADMIN' | 'CLIENT';
   agencyName: string;
   clientName: string;
@@ -63,8 +64,12 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   const [showLicenseModal, setShowLicenseModal] = useState(false);
   const [showKeyText, setShowKeyText] = useState(false);
 
-  // License Login State
+  // Multi-Tenant Auth Modal State (Sign In | Activate Account | Quick License Key)
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'license'>(
+    'license'
+  );
   const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [licenseKeyInput, setLicenseKeyInput] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isVerifyingLicense, setIsVerifyingLicense] = useState(false);
@@ -107,25 +112,47 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     setLoginError(null);
     setIsVerifyingLicense(true);
     try {
-      const resp = await fetch('/api/auth/verify-license', {
+      const endpoint =
+        authMode === 'login'
+          ? '/api/auth/tenant-login'
+          : authMode === 'register'
+          ? '/api/auth/tenant-register'
+          : '/api/auth/verify-license';
+
+      const payload =
+        authMode === 'login'
+          ? { email: loginEmail.trim(), password: loginPassword }
+          : authMode === 'register'
+          ? {
+              email: loginEmail.trim(),
+              password: loginPassword,
+              licenseKey: licenseKeyInput.trim(),
+            }
+          : {
+              email: loginEmail.trim(),
+              licenseKey: licenseKeyInput.trim(),
+            };
+
+      const resp = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: loginEmail.trim(),
-          licenseKey: licenseKeyInput.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
         setLoginError(
           data.error ||
-            'Invalid or inactive License Key. Please schedule an onboarding call to receive your brokerage license.'
+            'Authentication failed. Verify your email, password, or active brokerage license key.'
         );
       } else {
-        onUnlockSuccess(data.session);
+        onUnlockSuccess({
+          ...data.session,
+          token: data.token,
+        });
       }
     } catch (err: any) {
-      setLoginError(err?.message || 'Unable to verify license key.');
+      setLoginError(err?.message || 'Unable to sign in to workspace.');
     } finally {
       setIsVerifyingLicense(false);
     }
@@ -1447,6 +1474,52 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             </div>
 
             <form onSubmit={handleVerifyLicense} className="p-6 space-y-4">
+              {/* Segmented Auth Mode Switcher */}
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setLoginError(null);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    authMode === 'login'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Email Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('register');
+                    setLoginError(null);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    authMode === 'register'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Create Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('license');
+                    setLoginError(null);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    authMode === 'license'
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  License Key
+                </button>
+              </div>
+
               {loginError && (
                 <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -1455,52 +1528,83 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               )}
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Authorized Email *
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Work Email or Sign-In ID
                 </label>
                 <input
-                  type="email"
+                  type="text"
                   required
+                  autoComplete="username"
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
-                  placeholder="name@brokerage.com"
-                  className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  placeholder="name@brokerage.com or temporary"
+                  className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">
-                    License Key *
+              {(authMode === 'login' || authMode === 'register') && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {authMode === 'register'
+                      ? 'Create Password (min. 8 characters)'
+                      : 'Password'}
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowKeyText((prev) => !prev)}
-                    className="text-[11px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
-                  >
-                    {showKeyText ? 'Hide Key' : 'Show Key'}
-                  </button>
+                  <input
+                    type="password"
+                    required
+                    minLength={authMode === 'register' ? 8 : 1}
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  />
                 </div>
-                <input
-                  type={showKeyText ? 'text' : 'password'}
-                  required
-                  value={licenseKeyInput}
-                  onChange={(e) => setLicenseKeyInput(e.target.value)}
-                  placeholder="••••-••••-••••"
-                  autoComplete="off"
-                  className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 font-mono text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                />
-              </div>
+              )}
+
+              {(authMode === 'register' || authMode === 'license') && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Brokerage License Key
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowKeyText((prev) => !prev)}
+                      className="text-[11px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      {showKeyText ? 'Hide Key' : 'Show Key'}
+                    </button>
+                  </div>
+                  <input
+                    type={showKeyText ? 'text' : 'password'}
+                    required
+                    value={licenseKeyInput}
+                    onChange={(e) => setLicenseKeyInput(e.target.value)}
+                    placeholder="••••-••••-••••"
+                    autoComplete="off"
+                    className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F6] border border-slate-300 font-mono text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  />
+                </div>
+              )}
 
               <button
                 type="submit"
                 disabled={isVerifyingLicense}
-                className="w-full py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-xs uppercase tracking-wider transition shadow-md cursor-pointer"
+                className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-xs transition shadow-md cursor-pointer"
               >
                 {isVerifyingLicense
-                  ? 'Verifying License...'
+                  ? 'Signing In...'
+                  : authMode === 'login'
+                  ? 'Sign In to Private Workspace'
+                  : authMode === 'register'
+                  ? 'Activate Private Account & Sign In'
                   : 'Verify License & Unlock Workspace'}
               </button>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Each brokerage gets a cryptographically isolated AES-256-GCM
+                vault and private workspace on this server.
+              </p>
 
               <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed flex items-center justify-between">
                 <span>Need a Brokerage License Key?</span>

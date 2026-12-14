@@ -190,7 +190,6 @@ interface BotLogsSidePanelProps {
   employees: AIEmployee[];
   onClearLogs: () => void;
   onCloseSidePanel: () => void;
-  onOpenWebsiteWebhookModal: () => void;
 }
 
 export const BotLogsSidePanel: React.FC<BotLogsSidePanelProps> = ({
@@ -198,7 +197,6 @@ export const BotLogsSidePanel: React.FC<BotLogsSidePanelProps> = ({
   employees,
   onClearLogs,
   onCloseSidePanel,
-  onOpenWebsiteWebhookModal,
 }) => {
   const [selectedBot, setSelectedBot] = useState<string>('ALL');
 
@@ -283,17 +281,6 @@ export const BotLogsSidePanel: React.FC<BotLogsSidePanelProps> = ({
             ))}
           </select>
         </div>
-
-        <button
-          onClick={onOpenWebsiteWebhookModal}
-          className="w-full px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold flex items-center justify-between transition-colors"
-        >
-          <span className="flex items-center gap-1.5">
-            <Globe className="w-3.5 h-3.5" />
-            <span>Agency Website Lead Webhook</span>
-          </span>
-          <span className="text-[10px] underline">Configure / Test</span>
-        </button>
       </div>
 
       {/* Live Stream Feed */}

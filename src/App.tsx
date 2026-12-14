@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Bot,
   Send,
@@ -41,6 +41,8 @@ import {
   PanelRightOpen,
   ExternalLink,
   BookOpen,
+  ShieldCheck,
+  Download,
 } from 'lucide-react';
 import {
   AIEmployee,
@@ -100,7 +102,15 @@ import {
   ActiveLicenseSession,
 } from './components/LandingPageView';
 import { AdminLicenseEnquiriesView } from './components/AdminLicenseEnquiriesView';
-import { AutomationBlueprintGuide } from './components/AutomationBlueprintGuide';
+import { LeadIntakeAndWhatsAppView } from './components/LeadIntakeAndWhatsAppView';
+
+function getTenantSessionHeaders(): Record<string, string> {
+  const token =
+    typeof window !== 'undefined'
+      ? localStorage.getItem('atelier_license_token_v1') || ''
+      : '';
+  return token ? { 'X-Tenant-Session': token } : {};
+}
 
 type MainTab =
   | 'chat'
@@ -108,7 +118,7 @@ type MainTab =
   | 'leads'
   | 'human_agents'
   | 'performance'
-  | 'setup_guide'
+  | 'lead_intake'
   | 'b2b_portal';
 
 
@@ -170,6 +180,14 @@ export function App() {
     'ALL' | ClientLead['status']
   >('ALL');
   const [leadSearchQuery, setLeadSearchQuery] = useState('');
+  const [csvExportNotice, setCsvExportNotice] = useState<string | null>(null);
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [bulkStatusValue, setBulkStatusValue] =
+    useState<ClientLead['status']>('AI Qualified');
+  const [bulkAgentTarget, setBulkAgentTarget] = useState<string>('');
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkActionNotice, setBulkActionNotice] = useState<string | null>(null);
+  const selectAllLeadsCheckboxRef = useRef<HTMLInputElement | null>(null);
 
   // B2B License Lock & Public Landing Page State
   const [licenseSession, setLicenseSession] =
@@ -187,6 +205,9 @@ export function App() {
   const [showPublicLandingPage, setShowPublicLandingPage] = useState<boolean>(
     () => !Boolean(localStorage.getItem('atelier_license_session_v1'))
   );
+  const [adminPortalSubTab, setAdminPortalSubTab] = useState<
+    'licenses' | 'enquiries' | 'settings'
+  >('licenses');
 
   // 2. State: Properties Database (CRUD)
   const [properties, setProperties] = useState<PropertyListing[]>(() => {
@@ -501,10 +522,16 @@ export function App() {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
 
-  // Hydrate workspace state from Backend (/api/brokerage/workspace) on mount
+  // Hydrate workspace state from Backend (/api/brokerage/workspace) scoped to active tenant
   const hydratedFromServerRef = useRef(false);
+  const [serverHasLlmKey, setServerHasLlmKey] = useState(false);
   useEffect(() => {
-    fetch('/api/brokerage/workspace')
+    if (!licenseSession) return;
+    hydratedFromServerRef.current = false;
+    fetch('/api/brokerage/workspace', {
+      credentials: 'include',
+      headers: getTenantSessionHeaders(),
+    })
       .then((r) => r.json())
       .then((data) => {
         const ws = data?.workspace;
@@ -533,7 +560,7 @@ export function App() {
       .finally(() => {
         hydratedFromServerRef.current = true;
       });
-  }, []);
+  }, [licenseSession?.tenantId, licenseSession?.token]);
 
   // Persist changes to localStorage AND sync to Node/Express Backend (/api/brokerage/workspace)
   useEffect(() => {
@@ -550,10 +577,14 @@ export function App() {
       JSON.stringify(scheduledMeetings)
     );
 
-    if (!hydratedFromServerRef.current) return;
+    if (!hydratedFromServerRef.current || !licenseSession) return;
     fetch('/api/brokerage/workspace', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({
         employees,
         humanAgents,
@@ -570,6 +601,7 @@ export function App() {
     humanAgents,
     reminders,
     scheduledMeetings,
+    licenseSession,
   ]);
 
   useEffect(() => {
@@ -584,10 +616,14 @@ export function App() {
     localStorage.setItem('atelier_chats_v5', JSON.stringify(chatHistories));
   }, [chatHistories]);
 
-  // Background Poller: Sync Inbound Leads from Agency Website Webhook (/api/webhooks/website-leads)
+  // Background Poller: Sync Per-Tenant Inbound Leads (Website, Zorcha Instagram, Meta, WhatsApp)
   useEffect(() => {
     const syncWebsiteLeads = () => {
-      fetch('/api/webhooks/website-leads')
+      const token = localStorage.getItem('atelier_license_token_v1') || '';
+      fetch('/api/webhooks/website-leads', {
+        credentials: 'include',
+        headers: token ? { 'X-Tenant-Session': token } : {},
+      })
         .then((r) => r.json())
         .then((data) => {
           if (!data.ok || !Array.isArray(data.leads) || data.leads.length === 0)
@@ -600,15 +636,16 @@ export function App() {
             if (newArrivals.length === 0) return prevLeads;
 
             for (const wl of newArrivals) {
+              const sourceLabel = wl.source || 'Agency Website';
               appendBotLog({
                 employeeId: 'marcus',
                 employeeName: 'Marcus Thorne',
-                employeeRole: 'AI Lead Manager & Website Intake',
+                employeeRole: 'AI Lead Manager & Omnichannel Intake',
                 category: 'WEBSITE_LEAD',
                 status: 'SUCCESS',
-                title: `Website Lead Captured: ${wl.name}`,
-                detail: `Received direct inquiry from ${wl.websiteDomain || 'Agency Website'} for "${wl.propertyInterest}" (Budget: ${wl.budget}, Email: ${wl.email}). Auto-qualified & added to CRM.`,
-                channelOrTool: 'Agency Website Leads',
+                title: `${sourceLabel} Lead Captured: ${wl.name}`,
+                detail: `Received inbound inquiry from ${wl.websiteDomain || sourceLabel} for "${wl.propertyInterest}" (Budget: ${wl.budget}, Contact: ${wl.phone !== 'Not provided' ? wl.phone : wl.email}). Auto-qualified & added to CRM.`,
+                channelOrTool: sourceLabel,
               });
             }
 
@@ -625,11 +662,35 @@ export function App() {
               status: 'AI Qualified',
               assignedEmployeeId: 'marcus',
               assignedHumanAgentId: humanAgents[0]?.id,
-              lastContacted: 'Captured from Website just now',
+              lastContacted: `Captured from ${wl.source || 'Inbound Webhook'} just now`,
               notes: wl.notes,
             }));
 
             return [...mappedNew, ...prevLeads];
+          });
+        })
+        .catch(() => {});
+
+      // Also sync newly captured Website Lead Form & WhatsApp webhook leads for this tenant
+      fetch('/api/crm/lead-form/config', {
+        credentials: 'include',
+        headers: token ? { 'X-Tenant-Session': token } : {},
+      })
+        .then((r) => r.json())
+        .then((cfg) => {
+          if (
+            !cfg.ok ||
+            !Array.isArray(cfg.recentCaptures) ||
+            cfg.recentCaptures.length === 0
+          )
+            return;
+          setLeads((prevLeads) => {
+            const existingIds = new Set(prevLeads.map((l) => l.id));
+            const incoming = cfg.recentCaptures.filter(
+              (l: any) => l && l.id && !existingIds.has(l.id)
+            );
+            if (incoming.length === 0) return prevLeads;
+            return [...incoming, ...prevLeads];
           });
         })
         .catch(() => {});
@@ -638,7 +699,7 @@ export function App() {
     syncWebsiteLeads();
     const interval = setInterval(syncWebsiteLeads, 4000);
     return () => clearInterval(interval);
-  }, [humanAgents]);
+  }, [humanAgents, licenseSession?.tenantId, licenseSession?.token]);
 
   // Background Reminder Notification Watcher (Checks due reminders every 3 seconds)
   useEffect(() => {
@@ -692,70 +753,92 @@ export function App() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatHistories, selectedEmployeeId, isSendingChat]);
 
-  // Sync Vault status on mount — only mark channels connected if verified live
-  useEffect(() => {
-    fetch('/api/vault/status')
-      .then((r) => r.json())
-      .then((data) => {
-        if (!data.entries) return;
-        const serverEmailConfigured = Boolean(
-          (data.entries.GMAIL_SMTP_APP_PASSWORD?.configured ||
-            data.entries.RESEND_API_KEY?.configured ||
-            data.entries.BREVO_API_KEY?.configured) &&
-            data.configs?.gmail?.verified
-        );
-        if (serverEmailConfigured) {
-          setGmailSmtpVerified(true);
-          if (data.configs?.gmail?.accountHandle) {
-            setGoogleEmail(data.configs.gmail.accountHandle);
-          }
+  // Sync Vault status strictly for the active logged-in tenant
+  const syncVaultStatus = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/vault/status', {
+        credentials: 'include',
+        headers: getTenantSessionHeaders(),
+      });
+      const data = await resp.json();
+      if (!data.entries) return;
+      setServerHasLlmKey(Boolean(data.entries.CUSTOM_LLM_API_KEY?.configured));
+      if (data.llmProvider || data.llmModel) {
+        setLlmSettings((prev) => {
+          if (prev.apiKey?.trim()) return prev;
+          return {
+            ...prev,
+            provider: (data.llmProvider as any) || prev.provider,
+            model: data.llmModel || prev.model,
+            baseUrl: data.llmBaseUrl ?? prev.baseUrl,
+          };
+        });
+      }
+      const serverEmailConfigured = Boolean(
+        (data.entries.GMAIL_SMTP_APP_PASSWORD?.configured ||
+          data.entries.RESEND_API_KEY?.configured ||
+          data.entries.BREVO_API_KEY?.configured) &&
+          data.configs?.gmail?.verified
+      );
+      if (serverEmailConfigured) {
+        setGmailSmtpVerified(true);
+        if (data.configs?.gmail?.accountHandle) {
+          setGoogleEmail(data.configs.gmail.accountHandle);
         }
-        setTools((prev) =>
-          prev.map((t) => {
-            const cfg = data.configs?.[t.id];
-            if (t.id === 'gmail') {
-              const isConnected = Boolean(serverEmailConfigured || googleToken);
-              return {
-                ...t,
-                connected: isConnected,
-                accountHandle:
-                  cfg?.accountHandle || googleEmail || t.accountHandle || '',
-                accounts: Array.isArray(cfg?.accounts)
-                  ? cfg.accounts
-                  : t.accounts || [],
-                lastSync: isConnected
-                  ? cfg?.verifiedDetail || 'Verified'
-                  : 'Not connected',
-              };
-            }
-            if (cfg && cfg.verified) {
-              return {
-                ...t,
-                connected: true,
-                accountHandle: cfg.accountHandle || t.accountHandle || '',
-                webhookUrl: cfg.webhookUrl || t.webhookUrl || '',
-                accounts: Array.isArray(cfg.accounts)
-                  ? cfg.accounts
-                  : t.accounts || [],
-                lastSync: cfg.verifiedDetail || 'Verified live',
-              };
-            }
+      }
+      setTools((prev) =>
+        prev.map((t) => {
+          const cfg = data.configs?.[t.id];
+          if (t.id === 'gmail') {
+            const isConnected = Boolean(serverEmailConfigured || googleToken);
             return {
               ...t,
-              connected: false,
-              accountHandle: '',
-              webhookUrl: '',
-              accounts: [],
-              lastSync: 'Not configured',
+              connected: isConnected,
+              accountHandle:
+                cfg?.accountHandle || googleEmail || t.accountHandle || '',
+              accounts: Array.isArray(cfg?.accounts)
+                ? cfg.accounts
+                : t.accounts || [],
+              lastSync: isConnected
+                ? cfg?.verifiedDetail || 'Verified'
+                : 'Not connected',
             };
-          })
-        );
-      })
-      .catch(() => {});
-  }, []);
+          }
+          if (cfg && cfg.verified) {
+            return {
+              ...t,
+              connected: true,
+              accountHandle: cfg.accountHandle || t.accountHandle || '',
+              webhookUrl: cfg.webhookUrl || t.webhookUrl || '',
+              accounts: Array.isArray(cfg.accounts)
+                ? cfg.accounts
+                : t.accounts || [],
+              lastSync: cfg.verifiedDetail || 'Verified live',
+            };
+          }
+          return {
+            ...t,
+            connected: false,
+            accountHandle: '',
+            webhookUrl: '',
+            accounts: [],
+            lastSync: 'Not configured',
+          };
+        })
+      );
+    } catch {
+      // keep existing state on transient error
+    }
+  }, [googleEmail, googleToken]);
+
+  useEffect(() => {
+    void syncVaultStatus();
+  }, [syncVaultStatus, licenseSession?.tenantId, licenseSession?.token]);
 
   const activeEmployee =
-    employees.find((e) => e.id === selectedEmployeeId) || employees[0];
+    employees.find((e) => e.id === selectedEmployeeId) ||
+    employees[0] ||
+    INITIAL_EMPLOYEES[0];
   const currentMessages = chatHistories[activeEmployee.id] || [];
   const activeProviderMeta =
     LLM_PROVIDER_CATALOG.find((p) => p.id === llmSettings.provider) ||
@@ -951,23 +1034,37 @@ export function App() {
   const handleUpdateLlmSettings = async (nextSettings: LlmProviderSettings) => {
     setLlmSettings(nextSettings);
     localStorage.setItem('atelier_byok_llm_v7', JSON.stringify(nextSettings));
-    await fetch('/api/vault/save', {
+    const trimmedKey = (nextSettings.apiKey || '').trim();
+    const resp = await fetch('/api/vault/save', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({
         llmProvider: nextSettings.provider,
         llmModel: nextSettings.model,
         llmBaseUrl: nextSettings.baseUrl || '',
-        secrets: {
-          CUSTOM_LLM_API_KEY: nextSettings.apiKey || '',
-        },
+        ...(trimmedKey
+          ? {
+              secrets: {
+                CUSTOM_LLM_API_KEY: trimmedKey,
+              },
+            }
+          : {}),
       }),
     });
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || 'Failed to save AI API settings.');
+    }
+    if (trimmedKey) setServerHasLlmKey(true);
     appendBotLog({
       employeeId: activeEmployee.id,
       category: 'SYSTEM',
       status: 'SUCCESS',
-      title: `Updated LLM Engine: ${nextSettings.provider.toUpperCase()}`,
+      title: `Updated AI Engine: ${nextSettings.provider.toUpperCase()}`,
       detail: `All AI Employees are now configured to use model "${nextSettings.model}".`,
       channelOrTool: nextSettings.provider.toUpperCase(),
     });
@@ -984,7 +1081,11 @@ export function App() {
   ) => {
     const resp = await fetch('/api/channels/verify-and-save', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({
         toolId,
         accountHandle: updates.accountHandle,
@@ -1089,13 +1190,14 @@ export function App() {
     );
   };
 
-  // Build AI Request Headers with User's BYOK Key & Provider
+  // Build AI Request Headers with User's BYOK Key, Provider & Tenant Session
   const getAiRequestHeaders = () => ({
     'Content-Type': 'application/json',
     'X-LLM-Provider': llmSettings.provider,
     'X-LLM-Model': llmSettings.model,
     'X-LLM-API-Key': llmSettings.apiKey || '',
     'X-LLM-Base-Url': llmSettings.baseUrl || '',
+    ...getTenantSessionHeaders(),
   });
 
   // Send Chat Message to Active AI Employee
@@ -1165,6 +1267,7 @@ export function App() {
 
       const response = await fetch('/api/ai/employee-task', {
         method: 'POST',
+        credentials: 'include',
         headers: getAiRequestHeaders(),
         body: JSON.stringify({
           employeeName: activeEmployee.name,
@@ -1380,7 +1483,11 @@ export function App() {
           try {
             const dispRes = await fetch('/api/channels/dispatch', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                ...getTenantSessionHeaders(),
+              },
               body: JSON.stringify({
                 channelId: chId,
                 recipient,
@@ -1645,7 +1752,11 @@ export function App() {
       const toolObj = tools.find((t) => t.id === chId);
       const resp = await fetch('/api/channels/dispatch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
         body: JSON.stringify({
           channelId: chId,
           recipient: action.recipientPhoneOrHandle || leads[0]?.phone || '',
@@ -1977,6 +2088,7 @@ export function App() {
     try {
       const resp = await fetch('/api/ai/voice-call', {
         method: 'POST',
+        credentials: 'include',
         headers: getAiRequestHeaders(),
         body: JSON.stringify({
           employeeName: activeEmployee.name,
@@ -2390,6 +2502,7 @@ export function App() {
 
   const handleDeleteLead = (id: string) => {
     setLeads((prev) => prev.filter((l) => l.id !== id));
+    setSelectedLeadIds((prev) => prev.filter((sid) => sid !== id));
   };
 
   // ============================================================================
@@ -2614,7 +2727,11 @@ export function App() {
       const toolObj = tools.find((t) => t.id === chId);
       const resp = await fetch('/api/channels/dispatch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
         body: JSON.stringify({
           channelId: chId,
           recipient: channel === 'SMS' ? agent.phone : agent.whatsapp,
@@ -3127,6 +3244,7 @@ export function App() {
 
       const resp = await fetch('/api/ai/analyze-lead', {
         method: 'POST',
+        credentials: 'include',
         headers: getAiRequestHeaders(),
         body: JSON.stringify({
           lead,
@@ -3227,20 +3345,289 @@ export function App() {
   };
 
   const connectedCount = tools.filter((t) => t.connected).length;
-  const hasCustomLlmKey = Boolean(llmSettings.apiKey?.trim());
+  const hasCustomLlmKey = Boolean(llmSettings.apiKey?.trim() || serverHasLlmKey);
+
+  const filteredCrmLeads = leads.filter((lead) => {
+    const matchesStatus =
+      leadStatusFilter === 'ALL' || lead.status === leadStatusFilter;
+    const q = leadSearchQuery.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      lead.name.toLowerCase().includes(q) ||
+      lead.email.toLowerCase().includes(q) ||
+      lead.propertyInterest.toLowerCase().includes(q) ||
+      lead.source.toLowerCase().includes(q);
+    return matchesStatus && matchesQuery;
+  });
+
+  const handleExportLeadsToCsv = () => {
+    if (filteredCrmLeads.length === 0) return;
+
+    const escapeCsvCell = (value: unknown): string => {
+      const str = value == null ? '' : String(value);
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+
+    const headers = [
+      'Lead ID',
+      'Client Name',
+      'Email',
+      'Phone',
+      'Source',
+      'Status',
+      'Qualification Score',
+      'Budget',
+      'Timeline',
+      'Property Interest',
+      'Assigned AI Employee',
+      'Assigned Human Agent',
+      'Last Contacted',
+      'Notes',
+      'AI Sentiment',
+      'AI Engagement Summary',
+    ];
+
+    const rows = filteredCrmLeads.map((lead) => {
+      const aiEmp = employees.find((e) => e.id === lead.assignedEmployeeId);
+      const humanAgent = humanAgents.find(
+        (a) => a.id === lead.assignedHumanAgentId
+      );
+      return [
+        lead.id,
+        lead.name,
+        lead.email,
+        lead.phone,
+        lead.source,
+        lead.status,
+        lead.qualificationScore,
+        lead.budget,
+        lead.timeline,
+        lead.propertyInterest,
+        aiEmp ? `${aiEmp.name} (${aiEmp.role})` : lead.assignedEmployeeId,
+        humanAgent ? `${humanAgent.name} (${humanAgent.email})` : 'Unassigned',
+        lead.lastContacted,
+        lead.notes,
+        lead.aiAnalysis?.sentiment || '',
+        lead.aiAnalysis?.engagementSummary || '',
+      ]
+        .map(escapeCsvCell)
+        .join(',');
+    });
+
+    const csvContent = `\uFEFF${headers.map(escapeCsvCell).join(',')}\r\n${rows.join('\r\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filterSlug =
+      leadStatusFilter === 'ALL'
+        ? 'all'
+        : leadStatusFilter.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const filename = `atelier-crm-leads-${filterSlug}-${dateStamp}.csv`;
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setCsvExportNotice(`Exported ${filteredCrmLeads.length}`);
+    setTimeout(() => setCsvExportNotice(null), 2600);
+
+    appendBotLog({
+      employeeId: 'marcus',
+      category: 'SYSTEM',
+      status: 'SUCCESS',
+      title: `CRM Leads Exported to CSV (${filteredCrmLeads.length} records)`,
+      detail: `Downloaded ${filename} (Filter: ${leadStatusFilter}${
+        leadSearchQuery.trim() ? `, Search: "${leadSearchQuery.trim()}"` : ''
+      }).`,
+      channelOrTool: 'CRM Table Export',
+    });
+  };
+
+  // Bulk CRM Selection & Action Helpers
+  const validSelectedLeadIds = selectedLeadIds.filter((id) =>
+    leads.some((l) => l.id === id)
+  );
+  const filteredSelectedCount = filteredCrmLeads.filter((l) =>
+    validSelectedLeadIds.includes(l.id)
+  ).length;
+  const allFilteredLeadsSelected =
+    filteredCrmLeads.length > 0 &&
+    filteredSelectedCount === filteredCrmLeads.length;
+  const someFilteredLeadsSelected =
+    filteredSelectedCount > 0 && !allFilteredLeadsSelected;
+
+  useEffect(() => {
+    if (selectAllLeadsCheckboxRef.current) {
+      selectAllLeadsCheckboxRef.current.indeterminate =
+        someFilteredLeadsSelected;
+    }
+  }, [someFilteredLeadsSelected]);
+
+  useEffect(() => {
+    if (!bulkAgentTarget && humanAgents.length > 0) {
+      setBulkAgentTarget(`human:${humanAgents[0].id}`);
+    }
+  }, [bulkAgentTarget, humanAgents]);
+
+  const showBulkFeedback = (msg: string) => {
+    setBulkActionNotice(msg);
+    setTimeout(() => {
+      setBulkActionNotice((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  };
+
+  const handleToggleLeadSelection = (leadId: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedLeadIds((prev) =>
+      prev.includes(leadId)
+        ? prev.filter((id) => id !== leadId)
+        : [...prev, leadId]
+    );
+  };
+
+  const handleToggleSelectAllFilteredLeads = () => {
+    setConfirmBulkDelete(false);
+    const filteredIds = filteredCrmLeads.map((l) => l.id);
+    if (allFilteredLeadsSelected) {
+      setSelectedLeadIds((prev) =>
+        prev.filter((id) => !filteredIds.includes(id))
+      );
+    } else {
+      setSelectedLeadIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
+
+  const handleBulkStatusChange = () => {
+    if (validSelectedLeadIds.length === 0) return;
+    const count = validSelectedLeadIds.length;
+    const idSet = new Set(validSelectedLeadIds);
+    setLeads((prev) =>
+      prev.map((l) =>
+        idSet.has(l.id)
+          ? {
+              ...l,
+              status: bulkStatusValue,
+              lastContacted: `Status set to ${bulkStatusValue} (Bulk Action)`,
+            }
+          : l
+      )
+    );
+    appendBotLog({
+      employeeId: 'marcus',
+      category: 'AI_TASK',
+      status: 'SUCCESS',
+      title: `Bulk Status Updated: ${count} lead(s) → ${bulkStatusValue}`,
+      detail: `Updated pipeline stage to "${bulkStatusValue}" for ${count} selected CRM lead record(s).`,
+      channelOrTool: 'CRM Bulk Actions',
+    });
+    setConfirmBulkDelete(false);
+    setSelectedLeadIds([]);
+    showBulkFeedback(`Updated ${count} lead(s) to "${bulkStatusValue}".`);
+  };
+
+  const handleBulkAssignAgent = () => {
+    if (validSelectedLeadIds.length === 0 || !bulkAgentTarget) return;
+    const count = validSelectedLeadIds.length;
+    const idSet = new Set(validSelectedLeadIds);
+    const [kind, targetId] = bulkAgentTarget.split(':');
+    if (!targetId) return;
+
+    if (kind === 'human') {
+      const targetHuman = humanAgents.find((a) => a.id === targetId);
+      if (!targetHuman) return;
+      setLeads((prev) =>
+        prev.map((l) =>
+          idSet.has(l.id)
+            ? {
+                ...l,
+                assignedHumanAgentId: targetHuman.id,
+                lastContacted: `Assigned to ${targetHuman.name} (Bulk Action)`,
+              }
+            : l
+        )
+      );
+      appendBotLog({
+        employeeId: 'marcus',
+        category: 'HUMAN_AGENT_HANDOFF',
+        status: 'SUCCESS',
+        title: `Bulk Agent Assignment: ${count} lead(s) → ${targetHuman.name}`,
+        detail: `Assigned ${count} selected CRM lead(s) to field agent ${targetHuman.name} (${targetHuman.role}).`,
+        channelOrTool: 'CRM Bulk Actions',
+      });
+      setConfirmBulkDelete(false);
+      setSelectedLeadIds([]);
+      showBulkFeedback(`Assigned ${count} lead(s) to ${targetHuman.name}.`);
+    } else if (kind === 'ai') {
+      const targetAi = employees.find((e) => e.id === targetId);
+      if (!targetAi) return;
+      setLeads((prev) =>
+        prev.map((l) =>
+          idSet.has(l.id)
+            ? {
+                ...l,
+                assignedEmployeeId: targetAi.id,
+                lastContacted: `Assigned to AI ${targetAi.name} (Bulk Action)`,
+              }
+            : l
+        )
+      );
+      appendBotLog({
+        employeeId: targetAi.id,
+        category: 'AI_TASK',
+        status: 'SUCCESS',
+        title: `Bulk AI Assignment: ${count} lead(s) → ${targetAi.name}`,
+        detail: `Assigned ${count} selected CRM lead(s) to AI Employee ${targetAi.name} (${targetAi.role}).`,
+        channelOrTool: 'CRM Bulk Actions',
+      });
+      setConfirmBulkDelete(false);
+      setSelectedLeadIds([]);
+      showBulkFeedback(`Assigned ${count} lead(s) to AI ${targetAi.name}.`);
+    }
+  };
+
+  const handleBulkDeleteLeads = () => {
+    if (validSelectedLeadIds.length === 0) return;
+    const count = validSelectedLeadIds.length;
+    const idSet = new Set(validSelectedLeadIds);
+    setLeads((prev) => prev.filter((l) => !idSet.has(l.id)));
+    setSelectedLeadIds([]);
+    setConfirmBulkDelete(false);
+    appendBotLog({
+      employeeId: 'marcus',
+      category: 'SYSTEM',
+      status: 'WARNING',
+      title: `Bulk Deleted ${count} CRM Lead(s)`,
+      detail: `Permanently removed ${count} selected lead record(s) from the CRM table.`,
+      channelOrTool: 'CRM Bulk Actions',
+    });
+    showBulkFeedback(`Deleted ${count} lead(s).`);
+  };
 
   const handleUnlockSuccess = (session: ActiveLicenseSession) => {
     setLicenseSession(session);
     localStorage.setItem('atelier_license_session_v1', JSON.stringify(session));
+    if (session.token) {
+      localStorage.setItem('atelier_license_token_v1', session.token);
+    }
     setShowPublicLandingPage(false);
     if (session.role === 'ADMIN') {
+      setAdminPortalSubTab('licenses');
       setActiveTab('b2b_portal');
+    } else {
+      setActiveTab('chat');
     }
   };
 
   const handleLockSystemNow = () => {
     setLicenseSession(null);
     localStorage.removeItem('atelier_license_session_v1');
+    localStorage.removeItem('atelier_license_token_v1');
+    void fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     setShowPublicLandingPage(true);
   };
 
@@ -3311,35 +3698,29 @@ export function App() {
           </button>
         </div>
 
-        {/* Clean 1-Click BYOK LLM API Key Card */}
+        {/* Clean AI API Key Card */}
         <div className="px-3 pt-3">
           <button
-            onClick={() => {
-              setOnboardingChannel('llm_engine');
-              setOnboardingModalOpen(true);
-            }}
-            className="w-full p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800/90 border border-slate-800 flex items-center justify-between text-left transition-all group cursor-pointer"
+            onClick={() => setOnboardingModalOpen(true)}
+            className="w-full p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800/90 border border-slate-800 flex items-center justify-between text-left transition-colors group cursor-pointer"
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
                 <KeyRound className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
-                  <span>BYOK LLM API Key</span>
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      hasCustomLlmKey ? 'bg-emerald-400' : 'bg-amber-400'
-                    }`}
-                  />
+                <div className="text-xs font-semibold text-white truncate">
+                  AI API Key
                 </div>
                 <div className="text-[11px] text-slate-400 truncate">
-                  {activeProviderMeta.name} · {llmSettings.model}
+                  {hasCustomLlmKey
+                    ? `${activeProviderMeta.name} · ${llmSettings.model}`
+                    : 'Connect your AI provider'}
                 </div>
               </div>
             </div>
-            <span className="px-2 py-1 rounded-md bg-amber-500/15 text-amber-300 text-[10px] font-semibold shrink-0 group-hover:bg-amber-500 group-hover:text-slate-950 transition-colors">
-              {hasCustomLlmKey ? 'Change' : 'Paste Key'}
+            <span className="px-2 py-1 rounded-md bg-slate-800 text-slate-200 text-[10px] font-semibold shrink-0 group-hover:bg-amber-500 group-hover:text-slate-950 transition-colors">
+              {hasCustomLlmKey ? 'Edit' : 'Connect'}
             </span>
           </button>
         </div>
@@ -3506,161 +3887,26 @@ export function App() {
           </div>
         </div>
 
-        {/* ====================================================================
-            BOTTOM-LEFT CORNER: CONNECTED APPS DROPDOWN + GMAIL ACCOUNT
-            ==================================================================== */}
-        <div className="p-3 border-t border-slate-800 bg-slate-900/70 space-y-2 relative">
-          {/* Connected Apps Dropdown Trigger */}
-          <div className="relative">
+        {/* Bottom-Left Footer: Developer Panel Shortcut (Admin only) */}
+        {licenseSession.role === 'ADMIN' && (
+          <div className="p-3 border-t border-slate-800 bg-slate-900/70">
             <button
-              onClick={() => setAppsDropdownOpen((prev) => !prev)}
-              className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs font-medium text-slate-100 transition-all cursor-pointer"
+              type="button"
+              onClick={() => setActiveTab('b2b_portal')}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                activeTab === 'b2b_portal'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-900 hover:bg-slate-800 text-slate-100 border border-slate-700/80'
+              }`}
             >
               <span className="flex items-center gap-2">
-                <Settings className="w-3.5 h-3.5 text-amber-400" />
-                <span>Connected Apps & Website</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-semibold text-slate-300 border border-slate-700">
-                  {connectedCount}/{tools.length}
-                </span>
+                <ShieldCheck className="w-4 h-4" />
+                <span>Developer Panel</span>
               </span>
-              {appsDropdownOpen ? (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              ) : (
-                <ChevronUp className="w-4 h-4 text-slate-400" />
-              )}
+              <span className="text-[10px] opacity-80">Admin</span>
             </button>
-
-            {/* Dropdown Menu Popover */}
-            {appsDropdownOpen && (
-              <div className="absolute bottom-full left-0 right-0 mb-2 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-2 z-30 space-y-1 max-h-96 overflow-y-auto">
-                <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-slate-800">
-                  <span className="text-[11px] font-semibold text-slate-300">
-                    Apps & Webhook Diagnostics
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => {
-                        setOnboardingChannel('webhook_health');
-                        setAppsDropdownOpen(false);
-                        setOnboardingModalOpen(true);
-                      }}
-                      className="text-[11px] text-emerald-400 font-semibold hover:underline cursor-pointer"
-                    >
-                      Webhook Health
-                    </button>
-                    <button
-                      onClick={() => {
-                        setOnboardingChannel('llm_engine');
-                        setAppsDropdownOpen(false);
-                        setOnboardingModalOpen(true);
-                      }}
-                      className="text-[11px] text-amber-400 font-semibold hover:underline cursor-pointer"
-                    >
-                      + LLM Key
-                    </button>
-                  </div>
-                </div>
-
-                {tools.map((tool) => {
-                  const acctCount = (tool.accounts || []).length;
-                  return (
-                    <button
-                      key={tool.id}
-                      onClick={() => {
-                        setOnboardingChannel(tool.id);
-                        setAppsDropdownOpen(false);
-                        setOnboardingModalOpen(true);
-                      }}
-                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl hover:bg-slate-800 text-left transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-100 truncate flex items-center gap-1.5">
-                          <span>{tool.name}</span>
-                          {acctCount > 1 && (
-                            <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono">
-                              {acctCount} accts
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10px] text-slate-400 truncate">
-                          {tool.connected
-                            ? tool.accountHandle || 'Configured'
-                            : 'Blank — Click to connect / add account'}
-                        </div>
-                      </div>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-medium shrink-0 ${
-                          tool.connected
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                            : 'bg-slate-800 text-slate-400'
-                        }`}
-                      >
-                        {tool.connected ? 'Connected' : '+ Connect'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
           </div>
-
-          {/* Email / Google Account Box (Bottom-Left Corner) */}
-          <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold shrink-0 ${
-                  googleEmail
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                <Mail className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white truncate">
-                  {googleEmail ? googleEmail : 'No Email Connected'}
-                </div>
-                <div className="text-[10px] text-slate-400 truncate">
-                  {googleEmail
-                    ? 'Email & .ics Dispatch Ready'
-                    : 'Resend / Brevo / Gmail'}
-                </div>
-              </div>
-            </div>
-
-            {googleEmail ? (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  onClick={() => {
-                    setOnboardingChannel('gmail');
-                    setOnboardingModalOpen(true);
-                  }}
-                  title="Switch Email Provider"
-                  className="px-2 py-1 rounded text-[10px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                >
-                  Switch
-                </button>
-                <button
-                  onClick={handleDisconnectGoogle}
-                  title="Disconnect Email Account"
-                  className="p-1 rounded text-slate-400 hover:text-rose-400 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => {
-                  setOnboardingChannel('gmail');
-                  setOnboardingModalOpen(true);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold shrink-0 transition-colors cursor-pointer"
-              >
-                Connect
-              </button>
-            )}
-          </div>
-        </div>
+        )}
       </aside>
 
       {/* ====================================================================
@@ -3784,14 +4030,11 @@ export function App() {
               </div>
 
               <button
-                onClick={() => {
-                  setOnboardingChannel('llm_engine');
-                  setOnboardingModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                onClick={() => setOnboardingModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                <span>BYOK Keys</span>
+                <span>AI API Key</span>
               </button>
             </div>
           </div>
@@ -3845,7 +4088,7 @@ export function App() {
               </button>
               <button
                 onClick={() => setActiveTab('performance')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                   activeTab === 'performance'
                     ? 'bg-slate-900 text-white shadow-2xs'
                     : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
@@ -3855,27 +4098,27 @@ export function App() {
                 <span>Performance</span>
               </button>
               <button
-                onClick={() => setActiveTab('setup_guide')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  activeTab === 'setup_guide'
-                    ? 'bg-indigo-950 text-white shadow-2xs border border-indigo-700'
-                    : 'bg-indigo-50 text-indigo-950 border border-indigo-200 hover:bg-indigo-100'
+                onClick={() => setActiveTab('lead_intake')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'lead_intake'
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
                 }`}
               >
-                <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Step-by-Step Setup & Templates (Make / n8n / API)</span>
+                <Globe className="w-3.5 h-3.5" />
+                <span>Channels &amp; Lead Intake</span>
               </button>
               {licenseSession.role === 'ADMIN' && (
                 <button
                   onClick={() => setActiveTab('b2b_portal')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     activeTab === 'b2b_portal'
                       ? 'bg-amber-500 text-slate-950 shadow-2xs'
                       : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
                   }`}
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Admin: License Keys & Website Enquiries</span>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Developer Panel</span>
                 </button>
               )}
             </div>
@@ -4528,15 +4771,42 @@ export function App() {
                       {(leadStatusFilter !== 'ALL' ||
                         leadSearchQuery.trim() !== '') && (
                         <button
+                          type="button"
                           onClick={() => {
                             setLeadStatusFilter('ALL');
                             setLeadSearchQuery('');
                           }}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-300 text-slate-700 text-xs font-semibold transition-colors"
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-300 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Clear Filters
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={handleExportLeadsToCsv}
+                        disabled={filteredCrmLeads.length === 0}
+                        title={
+                          filteredCrmLeads.length === 0
+                            ? 'No filtered leads available to export'
+                            : `Export ${filteredCrmLeads.length} filtered lead record(s) to CSV`
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {csvExportNotice ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span className="text-emerald-700">
+                              {csvExportNotice}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3.5 h-3.5 text-slate-600" />
+                            <span>Export to CSV</span>
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
 
@@ -4584,10 +4854,174 @@ export function App() {
                   </div>
                 </div>
 
+                {/* Brief Bulk Action Confirmation Banner */}
+                {bulkActionNotice && (
+                  <div className="px-4 py-2.5 border-b border-emerald-200 bg-emerald-50/80 flex items-center justify-between gap-3 text-xs text-emerald-900">
+                    <div className="inline-flex items-center gap-2 font-medium">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>{bulkActionNotice}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBulkActionNotice(null)}
+                      className="text-emerald-700 hover:text-emerald-950 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
+                {/* Bulk Actions Toolbar — Appears Above CRM Table When 1+ Rows Are Selected */}
+                {validSelectedLeadIds.length > 0 && (
+                  <div className="px-4 py-3 border-b border-indigo-200 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <span className="font-semibold font-mono tabular-nums whitespace-nowrap">
+                        {validSelectedLeadIds.length} lead
+                        {validSelectedLeadIds.length === 1 ? '' : 's'} selected
+                      </span>
+                      <span className="text-indigo-400" aria-hidden="true">
+                        ·
+                      </span>
+                      {filteredCrmLeads.length > filteredSelectedCount && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleToggleSelectAllFilteredLeads}
+                            className="text-indigo-200 hover:text-white underline underline-offset-2 font-medium cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Select all {filteredCrmLeads.length} shown
+                          </button>
+                          <span className="text-indigo-400" aria-hidden="true">
+                            ·
+                          </span>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedLeadIds([]);
+                          setConfirmBulkDelete(false);
+                        }}
+                        className="text-indigo-200 hover:text-white font-medium cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Clear selection
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* 1. Bulk Change Status */}
+                      <div className="inline-flex items-center gap-1.5">
+                        <select
+                          aria-label="Select new status for selected leads"
+                          value={bulkStatusValue}
+                          onChange={(e) =>
+                            setBulkStatusValue(
+                              e.target.value as ClientLead['status']
+                            )
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-indigo-700 text-xs text-white focus:outline-none focus:border-white"
+                        >
+                          <option value="Unqualified">Unqualified</option>
+                          <option value="AI Qualified">AI Qualified</option>
+                          <option value="Follow-Up Sent">Follow-Up Sent</option>
+                          <option value="Tour Scheduled">Tour Scheduled</option>
+                          <option value="Offer Submitted">Offer Submitted</option>
+                          <option value="Closed Property">Closed Property</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleBulkStatusChange}
+                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Change Status
+                        </button>
+                      </div>
+
+                      {/* 2. Bulk Assign Agent */}
+                      <div className="inline-flex items-center gap-1.5">
+                        <select
+                          aria-label="Select agent to assign to selected leads"
+                          value={bulkAgentTarget}
+                          onChange={(e) => setBulkAgentTarget(e.target.value)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-indigo-700 text-xs text-white focus:outline-none focus:border-white max-w-[200px]"
+                        >
+                          {humanAgents.length > 0 && (
+                            <optgroup label="Human Field Agents">
+                              {humanAgents.map((agent) => (
+                                <option
+                                  key={agent.id}
+                                  value={`human:${agent.id}`}
+                                >
+                                  {agent.name} ({agent.role.split(' ')[0]})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          <optgroup label="AI Employees">
+                            {employees.map((emp) => (
+                              <option key={emp.id} value={`ai:${emp.id}`}>
+                                AI: {emp.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={handleBulkAssignAgent}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                          <span>Assign Agent</span>
+                        </button>
+                      </div>
+
+                      {/* 3. Bulk Delete with Safe Inline Confirmation */}
+                      {!confirmBulkDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDelete(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete ({validSelectedLeadIds.length})</span>
+                        </button>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5 pl-2 border-l border-indigo-700">
+                          <button
+                            type="button"
+                            onClick={handleBulkDeleteLeads}
+                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Confirm Delete {validSelectedLeadIds.length}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmBulkDelete(false)}
+                            className="px-2.5 py-1.5 rounded-lg border border-indigo-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        <input
+                          ref={selectAllLeadsCheckboxRef}
+                          type="checkbox"
+                          aria-label="Select all visible leads"
+                          checked={allFilteredLeadsSelected}
+                          disabled={filteredCrmLeads.length === 0}
+                          onChange={handleToggleSelectAllFilteredLeads}
+                          className="w-4 h-4 rounded border-slate-300 accent-indigo-950 cursor-pointer disabled:opacity-40"
+                        />
+                      </th>
                       <th className="py-3 px-4">Client / Lead</th>
                       <th className="py-3 px-4">Property Interest & Budget</th>
                       <th className="py-3 px-4">AI Score</th>
@@ -4598,31 +5032,40 @@ export function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-xs">
-                    {leads
-                      .filter((lead) => {
-                        const matchesStatus =
-                          leadStatusFilter === 'ALL' ||
-                          lead.status === leadStatusFilter;
-                        const q = leadSearchQuery.trim().toLowerCase();
-                        const matchesQuery =
-                          !q ||
-                          lead.name.toLowerCase().includes(q) ||
-                          lead.email.toLowerCase().includes(q) ||
-                          lead.propertyInterest.toLowerCase().includes(q) ||
-                          lead.source.toLowerCase().includes(q);
-                        return matchesStatus && matchesQuery;
-                      })
-                      .map((lead) => {
+                    {filteredCrmLeads.map((lead) => {
                         const isAnalyzingThisLead =
                           analyzingLeadId === lead.id;
+                        const isSelected = validSelectedLeadIds.includes(
+                          lead.id
+                        );
                         const assignedHuman =
                           humanAgents.find(
                             (a) => a.id === lead.assignedHumanAgentId
                           ) || humanAgents[0];
+                        const assignedAi = employees.find(
+                          (e) => e.id === lead.assignedEmployeeId
+                        );
 
                         return (
                           <React.Fragment key={lead.id}>
-                            <tr className="hover:bg-slate-50/80">
+                            <tr
+                              className={`transition-colors ${
+                                isSelected
+                                  ? 'bg-indigo-50/50 hover:bg-indigo-50/75'
+                                  : 'hover:bg-slate-50/80'
+                              }`}
+                            >
+                              <td className="py-3.5 pl-4 pr-2 align-top">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${lead.name}`}
+                                  checked={isSelected}
+                                  onChange={() =>
+                                    handleToggleLeadSelection(lead.id)
+                                  }
+                                  className="mt-0.5 w-4 h-4 rounded border-slate-300 accent-indigo-950 cursor-pointer"
+                                />
+                              </td>
                               <td className="py-3.5 px-4">
                                 <div className="font-bold text-slate-900">
                                   {lead.name}
@@ -4633,6 +5076,12 @@ export function App() {
                                 <div className="text-slate-400 text-[11px]">
                                   {lead.phone}
                                 </div>
+                                {(assignedHuman || assignedAi) && (
+                                  <div className="text-[11px] text-slate-500 mt-1">
+                                    Agent: {assignedHuman?.name || 'Unassigned'}
+                                    {assignedAi ? ` · AI: ${assignedAi.name}` : ''}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3.5 px-4">
                                 <div className="font-semibold text-slate-800">
@@ -4783,7 +5232,7 @@ export function App() {
                             {/* Inline AI Lead Intelligence Summary Strip (when analyzed) */}
                             {lead.aiAnalysis && (
                               <tr className="bg-slate-900/[0.03] border-b border-slate-200">
-                                <td colSpan={7} className="px-4 py-3">
+                                <td colSpan={8} className="px-4 py-3">
                                   <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs flex flex-wrap items-start justify-between gap-3">
                                     <div className="space-y-1 flex-1 min-w-[260px]">
                                       <div className="flex flex-wrap items-center gap-2">
@@ -4857,22 +5306,10 @@ export function App() {
                           </React.Fragment>
                         );
                       })}
-                    {leads.filter((lead) => {
-                      const matchesStatus =
-                        leadStatusFilter === 'ALL' ||
-                        lead.status === leadStatusFilter;
-                      const q = leadSearchQuery.trim().toLowerCase();
-                      const matchesQuery =
-                        !q ||
-                        lead.name.toLowerCase().includes(q) ||
-                        lead.email.toLowerCase().includes(q) ||
-                        lead.propertyInterest.toLowerCase().includes(q) ||
-                        lead.source.toLowerCase().includes(q);
-                      return matchesStatus && matchesQuery;
-                    }).length === 0 && (
+                    {filteredCrmLeads.length === 0 && (
                       <tr>
                         <td
-                          colSpan={7}
+                          colSpan={8}
                           className="py-10 px-4 text-center text-slate-500"
                         >
                           <div className="space-y-2">
@@ -4933,231 +5370,64 @@ export function App() {
         )}
 
         {/* ====================================================================
-            VIEW 5B: FULL DETAILED STEP-BY-STEP SETUP & AUTOMATION TEMPLATES PAGE
+            VIEW 5B: LEAD INTAKE (WEBSITE FORM + MATCHING) & WHATSAPP BUSINESS
             ==================================================================== */}
-        {activeTab === 'setup_guide' && (
-          <div className="flex-1 overflow-y-auto p-6 bg-slate-50">
-            <div className="max-w-5xl mx-auto space-y-6">
-              {/* MASTER 4-STAGE ARCHITECTURE HEADER */}
-              <div className="p-6 rounded-3xl bg-slate-900 text-white border border-slate-800 shadow-lg space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold">
-                      <Sparkles className="w-3.5 h-3.5" />
-                      100% Automated AI Setup · Pre-Built Make.com & n8n Blueprints
-                    </span>
-                    <h2 className="text-xl font-bold text-white">
-                      Complete Step-by-Step Connection & Automation Blueprint Center
-                    </h2>
-                    <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
-                      Connect every channel in your brokerage step-by-step. You don’t have to build automations from scratch—download our ready-made <strong>Make.com</strong> or <strong>n8n</strong> blueprint files (<code className="bg-slate-800 px-1.5 py-0.5 rounded font-mono">.json</code>) with your live CRM URL already pre-configured inside, or follow the exact Official API walkthrough.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOnboardingChannel('llm_engine');
-                      setOnboardingModalOpen(true);
-                    }}
-                    className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer shrink-0"
-                  >
-                    Open Connected Apps Vault
-                  </button>
-                </div>
-
-                {/* 4-STAGE QUICK CHECKLIST */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-                  <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                        Stage 1 · AI Brain
-                      </span>
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          llmSettings.apiKey ? 'bg-emerald-400' : 'bg-amber-400'
-                        }`}
-                      />
-                    </div>
-                    <div className="text-xs font-bold text-white">
-                      1. Connect Your LLM API Key
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-snug">
-                      Paste your Groq, OpenAI, Claude, Gemini, or DeepSeek key so all 6 AI Employees think and respond live.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOnboardingChannel('llm_engine');
-                        setOnboardingModalOpen(true);
-                      }}
-                      className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline cursor-pointer pt-1"
-                    >
-                      Configure LLM Key →
-                    </button>
-                  </div>
-
-                  <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                        Stage 2 · Email & Tours
-                      </span>
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          tools.find((t) => t.id === 'gmail')?.connected
-                            ? 'bg-emerald-400'
-                            : 'bg-slate-500'
-                        }`}
-                      />
-                    </div>
-                    <div className="text-xs font-bold text-white">
-                      2. Connect Email & Calendar
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-snug">
-                      Use a free Resend/Brevo key, Gmail 16-char App Password, or Google OAuth to dispatch real emails & .ics tour invites.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOnboardingChannel('gmail');
-                        setOnboardingModalOpen(true);
-                      }}
-                      className="text-[11px] font-bold text-emerald-300 hover:text-emerald-200 underline cursor-pointer pt-1"
-                    >
-                      Configure Email & Calendar →
-                    </button>
-                  </div>
-
-                  <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-                        Stage 3 · Omnichannel
-                      </span>
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          tools.some(
-                            (t) =>
-                              ['whatsapp', 'instagram', 'facebook', 'telnyx'].includes(
-                                t.id
-                              ) && t.connected
-                          )
-                            ? 'bg-emerald-400'
-                            : 'bg-slate-500'
-                        }`}
-                      />
-                    </div>
-                    <div className="text-xs font-bold text-white">
-                      3. Import Make / n8n Blueprints
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-snug">
-                      Download our pre-built Make.com or n8n JSON blueprints below to automate WhatsApp, Instagram, Facebook & SMS.
-                    </p>
-                    <span className="text-[11px] font-bold text-indigo-300 block pt-1">
-                      See Interactive Guide Below ↓
-                    </span>
-                  </div>
-
-                  <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-pink-400">
-                        Stage 4 · Website & Diagnostics
-                      </span>
-                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    </div>
-                    <div className="text-xs font-bold text-white">
-                      4. Website Leads & Health Logs
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-snug">
-                      Embed our HTML snippet on your agency site and inspect real-time webhook payloads in Webhook Health.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOnboardingChannel('webhook_health');
-                        setOnboardingModalOpen(true);
-                      }}
-                      className="text-[11px] font-bold text-pink-300 hover:text-pink-200 underline cursor-pointer pt-1"
-                    >
-                      Open Webhook Health →
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* INTERACTIVE STEP-BY-STEP BLUEPRINT GENERATOR & INSTALLER */}
-              <AutomationBlueprintGuide
-                channelId="whatsapp"
-                accountHandle={guideHandle}
-                webhookUrl={guideWebhookUrl}
-                onChangeAccountHandle={setGuideHandle}
-                onChangeWebhookUrl={setGuideWebhookUrl}
-                onSaveWebhookConnection={async (targetChannelId) => {
-                  setGuideSaving(true);
-                  setGuideFeedback(null);
-                  try {
-                    const res = await handleSaveChannelConfig(
-                      targetChannelId || 'whatsapp',
-                      {
-                        accountHandle: guideHandle.trim(),
-                        webhookUrl: guideWebhookUrl.trim(),
-                        secrets: {},
+        {activeTab === 'lead_intake' && (
+          <LeadIntakeAndWhatsAppView
+            leads={leads}
+            properties={properties}
+            llmSettings={llmSettings}
+            googleEmail={googleEmail}
+            googleToken={googleToken}
+            onConnectGoogle={() => handleConnectGoogle()}
+            onDisconnectGoogle={handleDisconnectGoogle}
+            onLeadCaptured={(newLead) => {
+              setLeads((prev) =>
+                prev.some((l) => l.id === newLead.id)
+                  ? prev
+                  : [newLead, ...prev]
+              );
+            }}
+            onLeadMatched={(leadId, updates) => {
+              setLeads((prev) =>
+                prev.map((l) =>
+                  l.id === leadId
+                    ? {
+                        ...l,
+                        qualificationScore: updates.qualificationScore,
+                        matchedProperties: updates.matchedProperties,
+                        suggestedReply: updates.suggestedReply,
+                        status:
+                          l.status === 'Unqualified'
+                            ? 'AI Qualified'
+                            : l.status,
                       }
-                    );
-                    setGuideFeedback({
-                      type: 'success',
-                      text:
-                        res?.verificationMessage ||
-                        '✅ Verified Outbound Webhook live!',
-                    });
-                  } catch (err: any) {
-                    setGuideFeedback({
-                      type: 'error',
-                      text: err?.message || 'Webhook verification failed.',
-                    });
-                  } finally {
-                    setGuideSaving(false);
-                  }
-                }}
-                onOpenWebhookHealth={() => {
-                  setOnboardingChannel('webhook_health');
-                  setOnboardingModalOpen(true);
-                }}
-                onWebsiteLeadReceived={(wl) => {
-                  setLeads((prev) => {
-                    if (prev.some((l) => l.id === wl.id)) return prev;
-                    const mapped: ClientLead = {
-                      id: wl.id,
-                      name: wl.name,
-                      email: wl.email,
-                      phone: wl.phone,
-                      source: wl.source || 'WhatsApp Business',
-                      budget: wl.budget || '$4,500,000',
-                      timeline: wl.timeline || 'Immediate',
-                      propertyInterest:
-                        wl.propertyInterest || 'The Mercer Penthouse',
-                      qualificationScore: wl.qualificationScore || 94,
-                      status: 'AI Qualified',
-                      assignedEmployeeId: 'marcus',
-                      assignedHumanAgentId: 'agent-1',
-                      lastContacted: 'Just now (Automated Webhook)',
-                      notes: wl.notes || 'Inbound automated lead.',
-                    };
-                    return [mapped, ...prev];
-                  });
-                }}
-                saving={guideSaving}
-                feedback={guideFeedback}
-                fullPageMode={true}
-              />
-            </div>
-          </div>
+                    : l
+                )
+              );
+            }}
+            onLogActivity={(entry) => {
+              appendBotLog({
+                employeeId: 'marcus',
+                employeeName: 'Marcus Thorne',
+                employeeRole: 'AI Lead Manager',
+                category: entry.category,
+                status: 'SUCCESS',
+                title: entry.title,
+                detail: entry.detail,
+                channelOrTool: entry.channelOrTool,
+              });
+            }}
+          />
         )}
 
         {/* ====================================================================
-            VIEW 6: B2B SALES, CLIENT LICENSE LOCK & HOSTINGER WEBSITE HUB
+            VIEW 6: CLEAN DEVELOPER / ADMIN PANEL
             ==================================================================== */}
         {activeTab === 'b2b_portal' && licenseSession.role === 'ADMIN' && (
-          <div className="flex-1 overflow-y-auto p-6 bg-slate-950 text-slate-100">
+          <div className="flex-1 overflow-y-auto p-6 bg-slate-50 text-slate-900">
             <AdminLicenseEnquiriesView
+              initialSubTab={adminPortalSubTab}
               onOpenLandingPreview={() => setShowPublicLandingPage(true)}
               onLockSystemNow={handleLockSystemNow}
             />
@@ -5174,63 +5444,18 @@ export function App() {
           employees={employees}
           onClearLogs={() => setBotLogs([])}
           onCloseSidePanel={() => setLogsSidePanelOpen(false)}
-          onOpenWebsiteWebhookModal={() => {
-            setOnboardingChannel('website_leads');
-            setOnboardingModalOpen(true);
-          }}
         />
       )}
 
       {/* ====================================================================
-          MODAL 1: BYOK LLM API KEYS, MULTI-ACCOUNT APPS & WEBSITE WEBHOOK
+          MODAL 1: AI API KEY CONFIGURATION
           ==================================================================== */}
       <GuidedOnboardingModal
         isOpen={onboardingModalOpen}
         onClose={() => setOnboardingModalOpen(false)}
-        initialChannel={onboardingChannel}
-        tools={tools}
-        googleAccountEmail={googleEmail}
-        googleAccessToken={googleToken}
         llmSettings={llmSettings}
         onUpdateLlmSettings={handleUpdateLlmSettings}
-        onConnectGoogleWorkspace={handleConnectGoogle}
-        onConnectGmailSmtp={handleConnectGmailSmtp}
-        onConnectEmailProvider={handleConnectEmailProvider}
-        onSaveChannelConfig={handleSaveChannelConfig}
-        onDisconnectChannel={handleDisconnectChannel}
-        onManageChannelAccounts={handleManageChannelAccounts}
-        onWebsiteLeadReceived={(wl) => {
-          setLeads((prev) => {
-            if (prev.some((l) => l.id === wl.id)) return prev;
-            const mapped: ClientLead = {
-              id: wl.id,
-              name: wl.name,
-              email: wl.email,
-              phone: wl.phone,
-              source: wl.source || 'Agency Website',
-              budget: wl.budget,
-              timeline: wl.timeline || 'Immediate',
-              propertyInterest: wl.propertyInterest,
-              qualificationScore: wl.qualificationScore || 93,
-              status: 'AI Qualified',
-              assignedEmployeeId: 'marcus',
-              assignedHumanAgentId: humanAgents[0]?.id,
-              lastContacted: 'Captured from Website just now',
-              notes: wl.notes,
-            };
-            return [mapped, ...prev];
-          });
-          appendBotLog({
-            employeeId: 'marcus',
-            employeeName: 'Marcus Thorne',
-            employeeRole: 'AI Lead Manager & Website Intake',
-            category: 'WEBSITE_LEAD',
-            status: 'SUCCESS',
-            title: `Website Lead Captured: ${wl.name}`,
-            detail: `Received direct inquiry from ${wl.websiteDomain || 'Agency Website'} for "${wl.propertyInterest}" (${wl.budget}). Added to CRM Database.`,
-            channelOrTool: 'Agency Website Leads',
-          });
-        }}
+        onVaultStatusChanged={syncVaultStatus}
       />
 
       {/* ====================================================================

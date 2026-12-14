@@ -1,0 +1,34 @@
+{
+  "tenantId": "tenant_28e5f4bd1da225",
+  "updatedAt": "2026-12-13T18:33:53.430Z",
+  "llmProvider": "gemini",
+  "llmModel": "gemini-2.5-flash",
+  "llmBaseUrl": "",
+  "secrets": {},
+  "configs": {
+    "lead_form": {
+      "token": "lf_6cf6a6562bdb89b75255c6aa",
+      "agencyName": "Atelier Estate",
+      "autoQualifyEnabled": true,
+      "autoReplyWhatsapp": false,
+      "updatedAt": "2026-12-13T17:33:29.332Z"
+    },
+    "whatsapp_clean": {
+      "webhookToken": "wa_8d598519b4bd449acf3ce10b",
+      "verifyToken": "verify_b7d8c18fa3565e06",
+      "autoReplyEnabled": false,
+      "updatedAt": "2026-12-13T18:33:53.430Z",
+      "recentMessages": [
+        {
+          "id": "wamid_test_1",
+          "direction": "inbound",
+          "phone": "+13105550999",
+          "name": "WhatsApp Test Buyer",
+          "body": "Hi, looking for a 4 bed villa in Beverly Hills under $4M",
+          "timestamp": "2026-12-13T17:33:29.042Z"
+        }
+      ],
+      "verified": false
+    }
+  }
+}

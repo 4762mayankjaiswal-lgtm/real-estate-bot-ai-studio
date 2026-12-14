@@ -1,0 +1,29 @@
+[
+  {
+    "assetId": "wa_webhook:wa_8d598519b4bd449acf3ce10b",
+    "channelId": "whatsapp",
+    "tenantId": "tenant_28e5f4bd1da225",
+    "agencyName": "Temporary Workspace",
+    "accountHandle": "WhatsApp Business",
+    "displayName": "WhatsApp Webhook (tenant_28e5f4bd1da225)",
+    "connectedAt": "2026-12-13T17:33:28.929Z"
+  },
+  {
+    "assetId": "lead_form:lf_6cf6a6562bdb89b75255c6aa",
+    "channelId": "facebook",
+    "tenantId": "tenant_28e5f4bd1da225",
+    "agencyName": "Temporary Workspace",
+    "accountHandle": "lf_6cf6a6562bdb89b75255c6aa",
+    "displayName": "Website Lead Form (tenant_28e5f4bd1da225)",
+    "connectedAt": "2026-12-13T17:33:28.809Z"
+  },
+  {
+    "assetId": "zorcha:zrc_bd374d029a2fca4bc5b2398ecd73",
+    "channelId": "instagram",
+    "tenantId": "admin_default",
+    "agencyName": "Atelier Estate AI (Admin)",
+    "accountHandle": "@instagram",
+    "displayName": "Zorcha Instagram (admin_default)",
+    "connectedAt": "2026-12-06T14:29:10.154Z"
+  }
+]

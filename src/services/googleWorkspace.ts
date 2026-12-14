@@ -39,6 +39,7 @@ export interface LiveGmailMessageSummary {
   from: string;
   subject: string;
   date: string;
+  threadId?: string;
 }
 
 export interface LiveCalendarEventSummary {
@@ -315,15 +316,18 @@ export async function connectGoogleWorkspace(
  */
 export async function fetchLiveGmailMessages(
   accessToken: string,
-  maxResults = 4
+  maxResults = 4,
+  query?: string
 ): Promise<LiveGmailMessageSummary[]> {
   const cleanToken = (accessToken || inMemoryAccessToken || '').trim();
   if (!cleanToken) {
     throw new Error('Not authenticated with Gmail.');
   }
 
+  const queryParam =
+    query && query.trim() ? `&q=${encodeURIComponent(query.trim())}` : '';
   const listRes = await fetch(
-    `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxResults}`,
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxResults}${queryParam}`,
     {
       headers: { Authorization: `Bearer ${cleanToken}` },
     }
@@ -342,7 +346,7 @@ export async function fetchLiveGmailMessages(
     : [];
 
   const details = await Promise.all(
-    messages.map(async (msg) => {
+    messages.map(async (msg): Promise<LiveGmailMessageSummary | null> => {
       const detailRes = await fetch(
         `https://gmail.googleapis.com/gmail/v1/users/me/messages/${msg.id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`,
         {
@@ -358,6 +362,7 @@ export async function fetchLiveGmailMessages(
           ?.value || '';
       return {
         id: d.id,
+        threadId: d.threadId || undefined,
         snippet: d.snippet || '',
         subject: getHeader('Subject') || '(No Subject)',
         from: getHeader('From') || 'Unknown Sender',
@@ -436,6 +441,7 @@ export async function sendGmailMessage(params: {
   to: string;
   subject: string;
   body: string;
+  threadId?: string;
 }): Promise<{ id: string; threadId?: string }> {
   const cleanToken = (params.accessToken || inMemoryAccessToken || '').trim();
   if (!cleanToken) {
@@ -455,6 +461,11 @@ export async function sendGmailMessage(params: {
 
   const raw = encodeBase64Url(mimeMessage);
 
+  const payload: { raw: string; threadId?: string } = { raw };
+  if (params.threadId) {
+    payload.threadId = params.threadId;
+  }
+
   const res = await fetch(
     'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
     {
@@ -463,7 +474,7 @@ export async function sendGmailMessage(params: {
         Authorization: `Bearer ${cleanToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ raw }),
+      body: JSON.stringify(payload),
     }
   );
 

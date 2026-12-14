@@ -1,0 +1,25 @@
+{$APP_DOMAIN:crm.yourdomain.com} {
+    encode gzip zstd
+
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    }
+
+    # Embedded n8n Visual Studio (Same-Origin HTTPS on /n8n/ matching N8N_PATH=/n8n/)
+    redir /n8n /n8n/ 308
+    handle /n8n/* {
+        reverse_proxy n8n:5678 {
+            header_down -X-Frame-Options
+            header_down X-Frame-Options "SAMEORIGIN"
+            header_down -Content-Security-Policy
+            flush_interval -1
+        }
+    }
+
+    # Main Atelier Multi-Tenant Web App & API
+    handle {
+        reverse_proxy atelier-app:3000
+    }
+}

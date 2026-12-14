@@ -1,0 +1,38 @@
+{
+  "updatedAt": "2026-12-13T18:48:08.635Z",
+  "llmProvider": "openai",
+  "llmModel": "gpt-4o-mini",
+  "llmBaseUrl": "",
+  "secrets": {},
+  "configs": {},
+  "b2bPortal": {
+    "masterAdminKey": "ADMIN-ESTATE-2026",
+    "temporaryLicenseSeeded": true,
+    "settings": {
+      "brandName": "Atelier Estate AI",
+      "tagline": "Autonomous 24/7 Real Estate AI Workforce & Omnichannel CRM",
+      "whatsappNumber": "",
+      "calendlyUrl": "",
+      "notificationEmail": "khushi4762@gmail.com",
+      "backendUrl": "",
+      "requireLicenseLock": true
+    },
+    "licenses": [
+      {
+        "id": "lic_temporary",
+        "agencyName": "Temporary Workspace",
+        "clientName": "Temporary User",
+        "clientEmail": "temporary",
+        "licenseKey": "temporary",
+        "planTier": "Growth",
+        "billingCycle": "Monthly",
+        "status": "ACTIVE",
+        "createdAt": "2026-12-13T18:48:08.635Z",
+        "expiresAt": "2026-12-20T18:48:08.635Z",
+        "notes": "Temporary client sign-in (expires in 7 days; suspend or delete anytime in Developer Panel).",
+        "lastLoginAt": "2026-12-13T18:48:08.635Z"
+      }
+    ],
+    "enquiries": []
+  }
+}

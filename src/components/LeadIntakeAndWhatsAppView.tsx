@@ -1,0 +1,2076 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  Globe,
+  MessageSquare,
+  Copy,
+  Check,
+  ExternalLink,
+  Send,
+  Sparkles,
+  RefreshCw,
+  QrCode,
+  Smartphone,
+  CheckCircle2,
+  AlertCircle,
+  MapPin,
+  BedDouble,
+  Bath,
+  Unplug,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Code2,
+  Loader2,
+  Mail,
+  Instagram,
+} from 'lucide-react';
+import {
+  ClientLead,
+  PropertyListing,
+  MatchedPropertySummary,
+} from '../types/brokerage';
+import { LlmProviderSettings } from './GuidedOnboardingModal';
+import { GmailChannelPanel } from './GmailChannelPanel';
+import { InstagramChannelPanel } from './InstagramChannelPanel';
+
+interface QualificationResult {
+  score: number;
+  tier: 'Hot' | 'Warm' | 'Cold';
+  summary: string;
+  matchedProperties: MatchedPropertySummary[];
+  suggestedReply: string;
+  usedAiModel?: string;
+}
+
+interface LeadFormConfig {
+  leadFormToken: string;
+  formPath: string;
+  webhookPath: string;
+  agencyName: string;
+  autoQualifyEnabled: boolean;
+  autoReplyWhatsapp: boolean;
+  recentCaptures: ClientLead[];
+}
+
+interface WhatsAppMessageRecord {
+  id: string;
+  direction: 'inbound' | 'outbound';
+  phone: string;
+  name: string;
+  body: string;
+  timestamp: string;
+}
+
+interface WhatsAppStatus {
+  status:
+    | 'disconnected'
+    | 'connecting'
+    | 'qr_ready'
+    | 'pairing_code_ready'
+    | 'connected';
+  connected: boolean;
+  qrDataUrl: string | null;
+  qrUpdatedAt: string | null;
+  pairingCode: string | null;
+  phoneNumber: string;
+  displayName: string;
+  lastError: string | null;
+  autoReplyEnabled: boolean;
+  assistantPrompt?: string;
+  recentMessages: WhatsAppMessageRecord[];
+}
+
+interface LeadIntakeAndWhatsAppViewProps {
+  leads: ClientLead[];
+  properties: PropertyListing[];
+  llmSettings: LlmProviderSettings;
+  googleEmail: string | null;
+  googleToken: string | null;
+  onConnectGoogle: () => Promise<void>;
+  onDisconnectGoogle: () => Promise<void>;
+  onLeadCaptured: (lead: ClientLead) => void;
+  onLeadMatched: (
+    leadId: string,
+    updates: {
+      qualificationScore: number;
+      matchedProperties: MatchedPropertySummary[];
+      suggestedReply: string;
+    }
+  ) => void;
+  onLogActivity: (entry: {
+    title: string;
+    detail: string;
+    category: 'WEBSITE_LEAD' | 'CHANNEL_DISPATCH' | 'AI_TASK' | 'SYSTEM';
+    channelOrTool: string;
+  }) => void;
+}
+
+function getTenantSessionHeaders(): Record<string, string> {
+  const token =
+    typeof window !== 'undefined'
+      ? localStorage.getItem('atelier_license_token_v1') || ''
+      : '';
+  return token ? { 'X-Tenant-Session': token } : {};
+}
+
+export const LeadIntakeAndWhatsAppView: React.FC<
+  LeadIntakeAndWhatsAppViewProps
+> = ({
+  leads,
+  properties,
+  llmSettings,
+  googleEmail,
+  googleToken,
+  onConnectGoogle,
+  onDisconnectGoogle,
+  onLeadCaptured,
+  onLeadMatched,
+  onLogActivity,
+}) => {
+  const [section, setSection] = useState<
+    'lead_form' | 'whatsapp' | 'gmail' | 'instagram'
+  >('lead_form');
+  const [universalEmailConnected, setUniversalEmailConnected] = useState(false);
+  const [instagramConnected, setInstagramConnected] = useState(false);
+  const [gmailPrefill, setGmailPrefill] = useState<{
+    to: string;
+    recipientName: string;
+    subject: string;
+    body: string;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Step 1: Lead Form state
+  const [formConfig, setFormConfig] = useState<LeadFormConfig | null>(null);
+  const [loadingConfig, setLoadingConfig] = useState(true);
+  const [agencyNameInput, setAgencyNameInput] = useState('');
+  const [autoQualify, setAutoQualify] = useState(true);
+  const [autoReplyWaOnForm, setAutoReplyWaOnForm] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Test lead form state
+  const [testName, setTestName] = useState('Maya Lin');
+  const [testPhone, setTestPhone] = useState('+1 310 555 0148');
+  const [testEmail, setTestEmail] = useState('maya.lin@example.com');
+  const [testBudget, setTestBudget] = useState('$4,200,000');
+  const [testInterest, setTestInterest] = useState(
+    properties[0]?.neighborhood || 'Beverly Hills 4-bed villa'
+  );
+  const [testTimeline, setTestTimeline] = useState('Within 30 Days');
+  const [runningTestLead, setRunningTestLead] = useState(false);
+  const [testLeadError, setTestLeadError] = useState<string | null>(null);
+
+  // Existing lead matcher state
+  const [selectedLeadId, setSelectedLeadId] = useState<string>(
+    leads[0]?.id || ''
+  );
+  const [matchingExisting, setMatchingExisting] = useState(false);
+  const [matchError, setMatchError] = useState<string | null>(null);
+
+  // Active match output (shared by test lead & existing lead match)
+  const [activeMatch, setActiveMatch] = useState<{
+    leadName: string;
+    leadPhone: string;
+    leadEmail: string;
+    qualification: QualificationResult;
+  } | null>(null);
+  const [editableReply, setEditableReply] = useState('');
+  const [sendingMatchedWa, setSendingMatchedWa] = useState(false);
+  const [matchedWaNotice, setMatchedWaNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Step 2: WhatsApp QR & Phone Code state
+  const [waStatus, setWaStatus] = useState<WhatsAppStatus | null>(null);
+  const [loadingWa, setLoadingWa] = useState(true);
+  const [waPairMode, setWaPairMode] = useState<'code' | 'qr'>('code');
+  const [pairPhoneInput, setPairPhoneInput] = useState('');
+  const [requestingCode, setRequestingCode] = useState(false);
+  const [waAutoReply, setWaAutoReply] = useState(false);
+  const [waAssistantPrompt, setWaAssistantPrompt] = useState('');
+  const [savingWaPrompt, setSavingWaPrompt] = useState(false);
+  const [startingQr, setStartingQr] = useState(false);
+  const [disconnectingWa, setDisconnectingWa] = useState(false);
+  const [waConnectNotice, setWaConnectNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Send WhatsApp message state
+  const [sendToPhone, setSendToPhone] = useState('');
+  const [sendMessageText, setSendMessageText] = useState('');
+  const [draftingWaReply, setDraftingWaReply] = useState(false);
+  const [sendingWaTest, setSendingWaTest] = useState(false);
+  const [waSendNotice, setWaSendNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : '';
+
+  const copyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      // ignore clipboard errors in restricted frames
+    }
+  };
+
+  const fetchLeadFormConfig = useCallback(async () => {
+    setLoadingConfig(true);
+    try {
+      const res = await fetch('/api/crm/lead-form/config', {
+        credentials: 'include',
+        headers: getTenantSessionHeaders(),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setFormConfig(data);
+        setAgencyNameInput(data.agencyName || 'Atelier Estate');
+        setAutoQualify(data.autoQualifyEnabled !== false);
+        setAutoReplyWaOnForm(Boolean(data.autoReplyWhatsapp));
+      }
+    } catch {
+      // keep previous state
+    } finally {
+      setLoadingConfig(false);
+    }
+  }, []);
+
+  const fetchWhatsAppStatus = useCallback(async (silent = false) => {
+    if (!silent) setLoadingWa(true);
+    try {
+      const res = await fetch('/api/whatsapp/status', {
+        credentials: 'include',
+        headers: getTenantSessionHeaders(),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setWaStatus(data);
+        setWaAutoReply(Boolean(data.autoReplyEnabled));
+        if (!silent && typeof data.assistantPrompt === 'string') {
+          setWaAssistantPrompt(data.assistantPrompt);
+        }
+      }
+    } catch {
+      // keep previous state
+    } finally {
+      if (!silent) setLoadingWa(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLeadFormConfig();
+    fetchWhatsAppStatus();
+    fetch('/api/universal-email/status', {
+      credentials: 'include',
+      headers: getTenantSessionHeaders(),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok) setUniversalEmailConnected(Boolean(d.connected));
+      })
+      .catch(() => {});
+    fetch('/api/instagram/status', {
+      credentials: 'include',
+      headers: getTenantSessionHeaders(),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok) setInstagramConnected(Boolean(d.connected));
+      })
+      .catch(() => {});
+  }, [fetchLeadFormConfig, fetchWhatsAppStatus]);
+
+  // Keep server workspace properties synced so WhatsApp AI & public form always use live inventory
+  useEffect(() => {
+    if (!Array.isArray(properties) || properties.length === 0) return;
+    void fetch('/api/whatsapp/sync-inventory', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
+      body: JSON.stringify({ properties }),
+    }).catch(() => {});
+  }, [properties]);
+
+  // Poll every 2s while pairing, or every 4s while connected to show live incoming/outgoing messages
+  useEffect(() => {
+    if (section !== 'whatsapp' || !waStatus) return;
+    const isPairing =
+      waStatus.status === 'connecting' ||
+      waStatus.status === 'qr_ready' ||
+      waStatus.status === 'pairing_code_ready';
+    const isLive = waStatus.status === 'connected';
+    if (!isPairing && !isLive) return;
+
+    const timer = setInterval(
+      () => {
+        void fetchWhatsAppStatus(true);
+      },
+      isPairing ? 2000 : 4000
+    );
+    return () => clearInterval(timer);
+  }, [section, waStatus?.status, fetchWhatsAppStatus]);
+
+  useEffect(() => {
+    if (!selectedLeadId && leads.length > 0) {
+      setSelectedLeadId(leads[0].id);
+    }
+  }, [leads, selectedLeadId]);
+
+  const handleSaveFormSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    setSettingsNotice(null);
+    try {
+      const res = await fetch('/api/crm/lead-form/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          agencyName: agencyNameInput.trim(),
+          autoQualifyEnabled: autoQualify,
+          autoReplyWhatsapp: autoReplyWaOnForm,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not save lead form settings.');
+      }
+      setFormConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              agencyName: data.agencyName,
+              autoQualifyEnabled: data.autoQualifyEnabled,
+              autoReplyWhatsapp: data.autoReplyWhatsapp,
+            }
+          : prev
+      );
+      setSettingsNotice({
+        type: 'success',
+        text: 'Lead form settings saved.',
+      });
+    } catch (err: any) {
+      setSettingsNotice({
+        type: 'error',
+        text: err?.message || 'Failed to save settings.',
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSubmitTestLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formConfig?.leadFormToken) return;
+    setRunningTestLead(true);
+    setTestLeadError(null);
+    setMatchedWaNotice(null);
+
+    try {
+      const res = await fetch(
+        `/api/public/lead-form/${encodeURIComponent(formConfig.leadFormToken)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: testName.trim(),
+            phone: testPhone.trim(),
+            email: testEmail.trim(),
+            budget: testBudget.trim(),
+            propertyInterest: testInterest.trim(),
+            timeline: testTimeline,
+            source: 'Website Lead Form',
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not capture test inquiry.');
+      }
+
+      if (data.lead) {
+        onLeadCaptured(data.lead as ClientLead);
+      }
+
+      const qual = data.qualification as QualificationResult;
+      setActiveMatch({
+        leadName: data.lead?.name || testName.trim(),
+        leadPhone: data.lead?.phone || testPhone.trim(),
+        leadEmail: data.lead?.email || testEmail.trim(),
+        qualification: qual,
+      });
+      setEditableReply(qual.suggestedReply || '');
+
+      onLogActivity({
+        title: `Website Lead Captured: ${data.lead?.name || testName}`,
+        detail: `${qual.tier} (${qual.score}/100) · ${qual.matchedProperties.length} matching listings prepared.`,
+        category: 'WEBSITE_LEAD',
+        channelOrTool: 'Website Lead Form',
+      });
+    } catch (err: any) {
+      setTestLeadError(err?.message || 'Test submission failed.');
+    } finally {
+      setRunningTestLead(false);
+    }
+  };
+
+  const handleMatchExistingLead = async () => {
+    const target = leads.find((l) => l.id === selectedLeadId);
+    if (!target) return;
+
+    setMatchingExisting(true);
+    setMatchError(null);
+    setMatchedWaNotice(null);
+    try {
+      const res = await fetch('/api/crm/qualify-and-match', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-LLM-Provider': llmSettings.provider || '',
+          'X-LLM-Model': llmSettings.model || '',
+          'X-LLM-API-Key': llmSettings.apiKey || '',
+          'X-LLM-Base-Url': llmSettings.baseUrl || '',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          lead: target,
+          properties,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Property matching failed.');
+      }
+
+      const qual = data.qualification as QualificationResult;
+      setActiveMatch({
+        leadName: target.name,
+        leadPhone: target.phone,
+        leadEmail: target.email,
+        qualification: qual,
+      });
+      setEditableReply(qual.suggestedReply || '');
+
+      onLeadMatched(target.id, {
+        qualificationScore: qual.score,
+        matchedProperties: qual.matchedProperties,
+        suggestedReply: qual.suggestedReply,
+      });
+
+      onLogActivity({
+        title: `Matched Listings for ${target.name}`,
+        detail: `${qual.tier} (${qual.score}/100) · Top match: ${
+          qual.matchedProperties[0]?.title || 'Portfolio overview'
+        }`,
+        category: 'AI_TASK',
+        channelOrTool: qual.usedAiModel || 'Auto-Matcher',
+      });
+    } catch (err: any) {
+      setMatchError(err?.message || 'Could not match properties right now.');
+    } finally {
+      setMatchingExisting(false);
+    }
+  };
+
+  const handleSendMatchedReplyOnWhatsApp = async () => {
+    if (!activeMatch) return;
+    if (!waStatus?.connected) {
+      setMatchedWaNotice({
+        type: 'error',
+        text: 'Connect WhatsApp Business first in the WhatsApp tab.',
+      });
+      return;
+    }
+    const phone = activeMatch.leadPhone;
+    if (!phone || phone === 'Not provided') {
+      setMatchedWaNotice({
+        type: 'error',
+        text: 'This lead does not have a phone number saved.',
+      });
+      return;
+    }
+
+    setSendingMatchedWa(true);
+    setMatchedWaNotice(null);
+    try {
+      const res = await fetch('/api/whatsapp/send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          to: phone,
+          message: editableReply.trim(),
+          leadName: activeMatch.leadName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'WhatsApp send failed.');
+      }
+      setMatchedWaNotice({
+        type: 'success',
+        text: `Sent on WhatsApp to ${data.to} (ID: ${data.messageId}).`,
+      });
+      onLogActivity({
+        title: `WhatsApp Reply Sent to ${activeMatch.leadName}`,
+        detail: `Delivered matched listings to ${data.to}.`,
+        category: 'CHANNEL_DISPATCH',
+        channelOrTool: 'WhatsApp Business',
+      });
+      fetchWhatsAppStatus();
+    } catch (err: any) {
+      setMatchedWaNotice({
+        type: 'error',
+        text: err?.message || 'Could not send WhatsApp message.',
+      });
+    } finally {
+      setSendingMatchedWa(false);
+    }
+  };
+
+  const handleStartWhatsAppQr = async (forceRestart = false) => {
+    setStartingQr(true);
+    setWaConnectNotice(null);
+    try {
+      const res = await fetch('/api/whatsapp/qr/start', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({ forceRestart }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not generate WhatsApp QR code.');
+      }
+      setWaStatus((prev) => ({
+        status: data.status,
+        connected: Boolean(data.connected),
+        qrDataUrl: data.qrDataUrl || null,
+        qrUpdatedAt: data.qrUpdatedAt || null,
+        pairingCode: data.pairingCode || null,
+        phoneNumber: data.phoneNumber || '',
+        displayName: data.displayName || '',
+        lastError: data.lastError || null,
+        autoReplyEnabled: Boolean(data.autoReplyEnabled),
+        recentMessages: prev?.recentMessages || [],
+      }));
+      if (data.connected) {
+        setWaConnectNotice({
+          type: 'success',
+          text: `Connected ${data.displayName || 'WhatsApp'} (${data.phoneNumber}).`,
+        });
+        onLogActivity({
+          title: `Connected WhatsApp (${data.phoneNumber})`,
+          detail: 'Paired via QR code scan.',
+          category: 'SYSTEM',
+          channelOrTool: 'WhatsApp',
+        });
+      }
+    } catch (err: any) {
+      setWaConnectNotice({
+        type: 'error',
+        text: err?.message || 'Could not start WhatsApp QR session.',
+      });
+    } finally {
+      setStartingQr(false);
+    }
+  };
+
+  const handleRequestPairingCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRequestingCode(true);
+    setWaConnectNotice(null);
+    try {
+      const res = await fetch('/api/whatsapp/pairing-code', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({ phoneNumber: pairPhoneInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not generate pairing code.');
+      }
+      setWaStatus((prev) => ({
+        status: data.status,
+        connected: Boolean(data.connected),
+        qrDataUrl: null,
+        qrUpdatedAt: null,
+        pairingCode: data.pairingCode || null,
+        phoneNumber: data.phoneNumber || '',
+        displayName: data.displayName || '',
+        lastError: data.lastError || null,
+        autoReplyEnabled: Boolean(data.autoReplyEnabled),
+        recentMessages: prev?.recentMessages || [],
+      }));
+    } catch (err: any) {
+      setWaConnectNotice({
+        type: 'error',
+        text: err?.message || 'Could not request pairing code.',
+      });
+    } finally {
+      setRequestingCode(false);
+    }
+  };
+
+  const handleToggleWaAutoReply = async (nextVal: boolean) => {
+    setWaAutoReply(nextVal);
+    try {
+      await fetch('/api/whatsapp/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          autoReplyEnabled: nextVal,
+          assistantPrompt: waAssistantPrompt,
+        }),
+      });
+      setWaStatus((prev) =>
+        prev ? { ...prev, autoReplyEnabled: nextVal } : prev
+      );
+    } catch {
+      setWaAutoReply(!nextVal);
+    }
+  };
+
+  const handleSaveWaAssistantPrompt = async () => {
+    setSavingWaPrompt(true);
+    setWaConnectNotice(null);
+    try {
+      const res = await fetch('/api/whatsapp/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          autoReplyEnabled: waAutoReply,
+          assistantPrompt: waAssistantPrompt.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not save instructions.');
+      }
+      setWaConnectNotice({
+        type: 'success',
+        text: 'WhatsApp AI assistant instructions saved.',
+      });
+    } catch (err: any) {
+      setWaConnectNotice({
+        type: 'error',
+        text: err?.message || 'Could not save instructions.',
+      });
+    } finally {
+      setSavingWaPrompt(false);
+    }
+  };
+
+  const handleDraftWaMessage = async () => {
+    setDraftingWaReply(true);
+    setWaSendNotice(null);
+    try {
+      const matchedLead = leads.find(
+        (l) =>
+          sendToPhone.trim() &&
+          l.phone.replace(/[^\d]/g, '') === sendToPhone.replace(/[^\d]/g, '')
+      );
+      const res = await fetch('/api/whatsapp/draft-reply', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          recipientPhone: sendToPhone.trim(),
+          recipientName: matchedLead?.name || '',
+          promptNote: sendMessageText.trim(),
+          properties,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not draft AI reply.');
+      }
+      setSendMessageText(data.draft || '');
+    } catch (err: any) {
+      setWaSendNotice({
+        type: 'error',
+        text: err?.message || 'Could not generate AI draft.',
+      });
+    } finally {
+      setDraftingWaReply(false);
+    }
+  };
+
+  const handleDisconnectWhatsApp = async () => {
+    setDisconnectingWa(true);
+    setWaConnectNotice(null);
+    try {
+      const res = await fetch('/api/whatsapp/disconnect', {
+        method: 'POST',
+        credentials: 'include',
+        headers: getTenantSessionHeaders(),
+      });
+      if (res.ok) {
+        setWaAutoReply(false);
+        setWaConnectNotice({
+          type: 'success',
+          text: 'WhatsApp disconnected cleanly.',
+        });
+        fetchWhatsAppStatus(true);
+      }
+    } finally {
+      setDisconnectingWa(false);
+    }
+  };
+
+  const handleSendTestWhatsApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSendingWaTest(true);
+    setWaSendNotice(null);
+    try {
+      const res = await fetch('/api/whatsapp/send', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          to: sendToPhone.trim(),
+          message: sendMessageText.trim(),
+          leadName: sendToPhone.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not send message.');
+      }
+      setWaSendNotice({
+        type: 'success',
+        text: `Message sent to ${data.to} (ID: ${data.messageId}).`,
+      });
+      onLogActivity({
+        title: `WhatsApp Test Sent to ${data.to}`,
+        detail: sendMessageText.trim().slice(0, 120),
+        category: 'CHANNEL_DISPATCH',
+        channelOrTool: 'WhatsApp Business',
+      });
+      fetchWhatsAppStatus();
+    } catch (err: any) {
+      setWaSendNotice({
+        type: 'error',
+        text: err?.message || 'Message failed to send.',
+      });
+    } finally {
+      setSendingWaTest(false);
+    }
+  };
+
+  const fullFormUrl = formConfig ? `${origin}${formConfig.formPath}` : '';
+  const fullWebhookUrl = formConfig ? `${origin}${formConfig.webhookPath}` : '';
+  const iframeSnippet = fullFormUrl
+    ? `<iframe src="${fullFormUrl}" width="100%" height="680" style="border:0;border-radius:12px;" title="${
+        formConfig?.agencyName || 'Property'
+      } Inquiry Form"></iframe>`
+    : '';
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-slate-50">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Page Header + Segmented Control */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+              Channels &amp; Lead Intake
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Capture website inquiries, match properties automatically, and
+              reply over WhatsApp and Gmail.
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-xl bg-slate-200/70 p-1 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setSection('lead_form')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                section === 'lead_form'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Website Form
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('whatsapp')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                section === 'whatsapp'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              WhatsApp
+              {waStatus?.connected && (
+                <span className="text-[11px] font-medium text-emerald-700">
+                  · Live
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('gmail')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                section === 'gmail'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Email &amp; Gmail
+              {(Boolean(googleToken && googleEmail) ||
+                universalEmailConnected) && (
+                <span className="text-[11px] font-medium text-emerald-700">
+                  · Live
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('instagram')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                section === 'instagram'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Instagram className="w-3.5 h-3.5" />
+              Instagram
+              {instagramConnected && (
+                <span className="text-[11px] font-medium text-emerald-700">
+                  · Live
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* ================================================================= */}
+        {/* SECTION 1: WEBSITE LEAD FORM + AUTO-QUALIFICATION & MATCHING      */}
+        {/* ================================================================= */}
+        {section === 'lead_form' && (
+          <div className="space-y-6">
+            {/* Shareable Link + Settings Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Shareable URLs & Embed */}
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Shareable Lead Form &amp; Embed
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Every submission saves directly to your CRM Leads table
+                      with matched listings.
+                    </p>
+                  </div>
+                  {fullFormUrl && (
+                    <a
+                      href={fullFormUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                    >
+                      Open Form
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+
+                {loadingConfig ? (
+                  <div className="text-sm text-slate-500 py-4">
+                    Loading your workspace lead form...
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Direct Link */}
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Direct Inquiry Link (bio, ads, QR code, email signature)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={fullFormUrl}
+                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyText('form_url', fullFormUrl)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        >
+                          {copiedKey === 'form_url' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy Link
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Iframe Embed */}
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        1-Line Website Embed (WordPress, Webflow, Squarespace,
+                        Wix)
+                      </label>
+                      <div className="flex items-start gap-2">
+                        <textarea
+                          readOnly
+                          rows={2}
+                          value={iframeSnippet}
+                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700 resize-none focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyText('embed', iframeSnippet)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        >
+                          {copiedKey === 'embed' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Code2 className="w-3.5 h-3.5" />
+                              Copy Embed
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* JSON Webhook */}
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Direct JSON Webhook (for custom forms or landing pages)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={fullWebhookUrl}
+                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyText('webhook', fullWebhookUrl)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        >
+                          {copiedKey === 'webhook' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy URL
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Form Behavior Settings */}
+              <form
+                onSubmit={handleSaveFormSettings}
+                className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-5"
+              >
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Automation Settings
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Control branding and what happens automatically when a
+                      buyer submits the form.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Agency Name Shown on Form
+                    </label>
+                    <input
+                      type="text"
+                      value={agencyNameInput}
+                      onChange={(e) => setAgencyNameInput(e.target.value)}
+                      placeholder="Atelier Estate"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                    />
+                  </div>
+
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoQualify}
+                      onChange={(e) => setAutoQualify(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                    />
+                    <span className="text-xs text-slate-700 leading-relaxed">
+                      <strong className="block text-slate-900 font-medium">
+                        Auto-qualify &amp; match properties
+                      </strong>
+                      Score every new inquiry (Hot/Warm/Cold) and shortlist up
+                      to 3 active listings from your inventory.
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoReplyWaOnForm}
+                      onChange={(e) => setAutoReplyWaOnForm(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                    />
+                    <span className="text-xs text-slate-700 leading-relaxed">
+                      <strong className="block text-slate-900 font-medium">
+                        Auto-send matched listings on WhatsApp
+                      </strong>
+                      Requires WhatsApp Business connected in the next tab.
+                    </span>
+                  </label>
+                </div>
+
+                <div className="space-y-3">
+                  {settingsNotice && (
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                        settingsNotice.type === 'success'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {settingsNotice.type === 'success' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{settingsNotice.text}</span>
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors"
+                  >
+                    {savingSettings ? 'Saving...' : 'Save Automation Settings'}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Interactive Test & Existing Lead Matching Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Left Column: Run Test Inquiry + Match Existing CRM Lead */}
+              <div className="lg:col-span-5 space-y-6">
+                {/* Match Existing CRM Lead */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Match Existing CRM Lead
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Score any lead in your pipeline against your{' '}
+                      <span className="tabular-nums font-medium text-slate-700">
+                        {properties.length}
+                      </span>{' '}
+                      properties and draft a ready-to-send reply.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={selectedLeadId}
+                      onChange={(e) => setSelectedLeadId(e.target.value)}
+                      className="flex-1 min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                    >
+                      {leads.length === 0 ? (
+                        <option value="">No leads in CRM yet</option>
+                      ) : (
+                        leads.map((lead) => (
+                          <option key={lead.id} value={lead.id}>
+                            {lead.name} — {lead.budget} ({lead.propertyInterest}
+                            )
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={matchingExisting || !selectedLeadId}
+                      onClick={handleMatchExistingLead}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {matchingExisting ? 'Matching...' : 'Match Properties'}
+                    </button>
+                  </div>
+
+                  {matchError && (
+                    <p className="text-xs text-rose-600">{matchError}</p>
+                  )}
+                </div>
+
+                {/* Test Inquiry Simulator */}
+                <form
+                  onSubmit={handleSubmitTestLead}
+                  className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
+                >
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Test Your Lead Form Live
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Submits a real inquiry through your public endpoint and
+                      adds it to your Leads tab.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Buyer Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={testName}
+                        onChange={(e) => setTestName(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Phone / WhatsApp
+                      </label>
+                      <input
+                        type="text"
+                        value={testPhone}
+                        onChange={(e) => setTestPhone(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Budget
+                      </label>
+                      <input
+                        type="text"
+                        value={testBudget}
+                        onChange={(e) => setTestBudget(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Timeline
+                      </label>
+                      <select
+                        value={testTimeline}
+                        onChange={(e) => setTestTimeline(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                      >
+                        <option value="Immediate">Immediate</option>
+                        <option value="Within 30 Days">Within 30 Days</option>
+                        <option value="60–90 Days">60–90 Days</option>
+                        <option value="Just Browsing">Just Browsing</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Preferred Area / Property Type
+                      </label>
+                      <input
+                        type="text"
+                        value={testInterest}
+                        onChange={(e) => setTestInterest(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {testLeadError && (
+                    <p className="text-xs text-rose-600">{testLeadError}</p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={runningTestLead || !formConfig}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {runningTestLead
+                      ? 'Capturing & Matching...'
+                      : 'Run Test Inquiry'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Right Column: Live Qualification, Matched Listings & Reply */}
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col">
+                <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 mb-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Qualification &amp; Property Match Result
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Run a test inquiry or match an existing lead to preview
+                      shortlisted listings and send a reply.
+                    </p>
+                  </div>
+                  {activeMatch?.qualification.usedAiModel && (
+                    <span className="text-xs text-slate-500 shrink-0">
+                      {activeMatch.qualification.usedAiModel}
+                    </span>
+                  )}
+                </div>
+
+                {!activeMatch ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4">
+                    <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mb-3">
+                      <Sparkles className="w-5 h-5" />
+                    </div>
+                    <p className="text-sm font-medium text-slate-800">
+                      No match run yet
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                      Select an existing lead and click{' '}
+                      <strong>Match Properties</strong>, or submit a test
+                      inquiry on the left to see instant scoring and matched
+                      listings.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-5">
+                    {/* Score Summary Strip */}
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-sm font-semibold text-slate-900">
+                            {activeMatch.leadName}
+                          </span>
+                          <span
+                            className={`text-xs font-semibold ${
+                              activeMatch.qualification.tier === 'Hot'
+                                ? 'text-emerald-700'
+                                : activeMatch.qualification.tier === 'Warm'
+                                ? 'text-amber-700'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {activeMatch.qualification.tier} Lead
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">
+                          {activeMatch.qualification.summary}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-2xl font-semibold text-slate-900 tabular-nums">
+                          {activeMatch.qualification.score}
+                          <span className="text-xs font-normal text-slate-500">
+                            /100
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Readiness Score
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Matched Properties */}
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">
+                        Top Matched Properties
+                      </h3>
+                      {activeMatch.qualification.matchedProperties.length ===
+                      0 ? (
+                        <p className="text-xs text-slate-500">
+                          Add active listings in the Properties tab to match
+                          buyers automatically.
+                        </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {activeMatch.qualification.matchedProperties.map(
+                            (prop) => (
+                              <div
+                                key={prop.id}
+                                className="rounded-xl border border-slate-200 p-3.5 flex items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-sm font-medium text-slate-900 truncate">
+                                      {prop.title}
+                                    </span>
+                                    <span className="text-xs font-medium text-emerald-700 tabular-nums shrink-0">
+                                      {prop.matchScore}% match
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                                    <span className="inline-flex items-center gap-1">
+                                      <MapPin className="w-3 h-3" />
+                                      {prop.neighborhood}
+                                    </span>
+                                    {prop.beds > 0 && (
+                                      <span className="inline-flex items-center gap-1 tabular-nums">
+                                        <BedDouble className="w-3 h-3" />
+                                        {prop.beds} bd
+                                      </span>
+                                    )}
+                                    {prop.baths > 0 && (
+                                      <span className="inline-flex items-center gap-1 tabular-nums">
+                                        <Bath className="w-3 h-3" />
+                                        {prop.baths} ba
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-slate-500 mt-1">
+                                    {prop.reason}
+                                  </p>
+                                </div>
+                                <div className="text-sm font-semibold text-slate-900 tabular-nums shrink-0">
+                                  {prop.priceFormatted}
+                                </div>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Ready-to-Send Reply */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                          Ready-to-Send Buyer Reply
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => copyText('reply', editableReply)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                        >
+                          {copiedKey === 'reply' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copy Reply
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <textarea
+                        rows={5}
+                        value={editableReply}
+                        onChange={(e) => setEditableReply(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800 leading-relaxed focus:border-slate-900 focus:outline-none"
+                      />
+
+                      {matchedWaNotice && (
+                        <div
+                          className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                            matchedWaNotice.type === 'success'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border border-rose-200'
+                          }`}
+                        >
+                          {matchedWaNotice.type === 'success' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{matchedWaNotice.text}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-xs text-slate-500">
+                          Recipient:{' '}
+                          <strong className="text-slate-700 font-medium">
+                            {activeMatch.leadPhone ||
+                              activeMatch.leadEmail ||
+                              'No contact saved'}
+                          </strong>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeMatch.leadEmail &&
+                            activeMatch.leadEmail.includes('@') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGmailPrefill({
+                                    to: activeMatch.leadEmail,
+                                    recipientName: activeMatch.leadName,
+                                    subject: `Shortlisted Properties for ${activeMatch.leadName}`,
+                                    body: editableReply,
+                                  });
+                                  setSection('gmail');
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                              >
+                                <Mail className="w-3.5 h-3.5" />
+                                Review in Gmail
+                              </button>
+                            )}
+                          {waStatus?.connected ? (
+                            <button
+                              type="button"
+                              disabled={sendingMatchedWa || !editableReply.trim()}
+                              onClick={handleSendMatchedReplyOnWhatsApp}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              {sendingMatchedWa
+                                ? 'Sending...'
+                                : 'Send on WhatsApp'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setSection('whatsapp')}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              Connect WhatsApp to Send
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* SECTION 2: SIMPLE QR CODE WHATSAPP CONNECTION                     */}
+        {/* ================================================================= */}
+        {section === 'whatsapp' && (
+          <div className="space-y-6">
+            {/* QR Pairing + Send Message Row */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* QR Code Pairing Card */}
+              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Link Your WhatsApp
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Connect with an 8-digit pairing code or QR scan—works with
+                      WhatsApp and WhatsApp Business.
+                    </p>
+                  </div>
+                  {loadingWa ? (
+                    <span className="text-xs text-slate-500">Checking...</span>
+                  ) : waStatus?.connected ? (
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Connected
+                      </span>
+                      <button
+                        type="button"
+                        disabled={disconnectingWa}
+                        onClick={handleDisconnectWhatsApp}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-rose-700 hover:border-rose-200 whitespace-nowrap shrink-0"
+                      >
+                        <Unplug className="w-3 h-3" />
+                        Disconnect
+                      </button>
+                    </div>
+                  ) : waStatus?.status === 'connecting' ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Completing pairing...
+                    </span>
+                  ) : waStatus?.status === 'qr_ready' ||
+                    waStatus?.status === 'pairing_code_ready' ? (
+                    <span className="text-xs font-medium text-amber-700">
+                      Waiting for phone confirmation
+                    </span>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-500">
+                      Not connected
+                    </span>
+                  )}
+                </div>
+
+                {/* Method Switcher (hidden once connected) */}
+                {!waStatus?.connected && (
+                  <div className="inline-flex rounded-xl bg-slate-100 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setWaPairMode('code')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        waPairMode === 'code'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      8-Digit Phone Code (Recommended)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWaPairMode('qr')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        waPairMode === 'qr'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Scan QR Code
+                    </button>
+                  </div>
+                )}
+
+                {/* Main Pairing / Connected Body */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
+                  {/* Left: Connected State OR Phone Code OR QR Box */}
+                  <div className="sm:col-span-6 flex flex-col items-center justify-center">
+                    {waStatus?.connected ? (
+                      <div className="w-full rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center space-y-2.5">
+                        <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                          <CheckCircle2 className="w-6 h-6" />
+                        </div>
+                        <div className="text-sm font-semibold text-emerald-950">
+                          {waStatus.displayName || 'WhatsApp Linked'}
+                        </div>
+                        <div className="text-xs font-mono text-emerald-800">
+                          {waStatus.phoneNumber}
+                        </div>
+                        <p className="text-xs text-emerald-700 pt-1">
+                          Incoming buyer messages automatically capture into
+                          your CRM Leads tab.
+                        </p>
+                      </div>
+                    ) : waPairMode === 'code' ? (
+                      <div className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 space-y-4">
+                        {waStatus?.status === 'pairing_code_ready' &&
+                        waStatus.pairingCode ? (
+                          <div className="text-center space-y-3">
+                            <p className="text-xs font-medium text-slate-600">
+                              Enter this code in WhatsApp on your phone:
+                            </p>
+                            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-2xl font-bold tracking-[0.22em] font-mono text-slate-900 select-all">
+                              {waStatus.pairingCode}
+                            </div>
+                            <div className="flex items-center justify-center gap-3 pt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  copyText(
+                                    'pair_code',
+                                    waStatus.pairingCode || ''
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                {copiedKey === 'pair_code' ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    Copy Code
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setWaStatus((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          status: 'disconnected',
+                                          pairingCode: null,
+                                        }
+                                      : prev
+                                  )
+                                }
+                                className="text-xs font-medium text-slate-500 hover:text-slate-900"
+                              >
+                                Change Number
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <form
+                            onSubmit={handleRequestPairingCode}
+                            className="space-y-3"
+                          >
+                            <div>
+                              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                                Your WhatsApp Number (with country code)
+                              </label>
+                              <input
+                                type="tel"
+                                required
+                                value={pairPhoneInput}
+                                onChange={(e) =>
+                                  setPairPhoneInput(e.target.value)
+                                }
+                                placeholder="e.g. 919876543210 or 13105550199"
+                                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                              />
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={requestingCode}
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              {requestingCode ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  Generating 8-Digit Code...
+                                </>
+                              ) : (
+                                'Get 8-Digit Pairing Code'
+                              )}
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    ) : waStatus?.status === 'qr_ready' && waStatus.qrDataUrl ? (
+                      <div className="flex flex-col items-center gap-3">
+                        <div className="p-3 rounded-2xl border border-slate-200 bg-white shadow-xs">
+                          <img
+                            src={waStatus.qrDataUrl}
+                            alt="Scan this QR code with WhatsApp on your phone"
+                            className="w-52 h-52 block"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={startingQr}
+                          onClick={() => handleStartWhatsAppQr(true)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${
+                              startingQr ? 'animate-spin' : ''
+                            }`}
+                          />
+                          Refresh QR Code
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="w-full rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-3">
+                        <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center mx-auto">
+                          {startingQr || waStatus?.status === 'connecting' ? (
+                            <Loader2 className="w-6 h-6 animate-spin" />
+                          ) : (
+                            <QrCode className="w-6 h-6" />
+                          )}
+                        </div>
+                        <div>
+                          <p className="text-xs font-medium text-slate-900">
+                            {startingQr || waStatus?.status === 'connecting'
+                              ? 'Connecting to WhatsApp...'
+                              : 'Link by scanning QR code'}
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-1">
+                            If QR scan fails on mobile, switch to the 8-Digit
+                            Phone Code tab.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={startingQr}
+                          onClick={() => handleStartWhatsAppQr(false)}
+                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          {startingQr ? 'Starting...' : 'Generate QR Code'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right: 3-Step Instructions */}
+                  <div className="sm:col-span-6 space-y-4">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                      <Smartphone className="w-4 h-4 text-slate-600" />
+                      How to connect
+                    </div>
+                    {waPairMode === 'code' && !waStatus?.connected ? (
+                      <ol className="space-y-2.5 text-xs text-slate-600 list-decimal list-inside leading-relaxed">
+                        <li>
+                          Enter your WhatsApp number with country code and click{' '}
+                          <strong>Get 8-Digit Pairing Code</strong>.
+                        </li>
+                        <li>
+                          On your phone open <strong>WhatsApp</strong> →{' '}
+                          <strong>Linked Devices</strong> →{' '}
+                          <strong>Link a Device</strong>.
+                        </li>
+                        <li>
+                          Tap{' '}
+                          <strong>Link with phone number instead</strong> at the
+                          bottom and type the 8-character code.
+                        </li>
+                      </ol>
+                    ) : (
+                      <ol className="space-y-2.5 text-xs text-slate-600 list-decimal list-inside leading-relaxed">
+                        <li>
+                          Open <strong>WhatsApp</strong> or{' '}
+                          <strong>WhatsApp Business</strong> on your phone.
+                        </li>
+                        <li>
+                          Go to <strong>Settings</strong> (or menu{' '}
+                          <strong>⋮</strong>) →{' '}
+                          <strong>Linked Devices</strong>.
+                        </li>
+                        <li>
+                          Tap <strong>Link a Device</strong> and point your
+                          camera at the QR code.
+                        </li>
+                      </ol>
+                    )}
+                    <p className="text-[11px] text-slate-500 pt-1">
+                      This page updates automatically once pairing completes.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Auto-Reply Toggle + AI Instructions */}
+                <div className="border-t border-slate-100 pt-4 space-y-3">
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={waAutoReply}
+                      onChange={(e) => handleToggleWaAutoReply(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                    />
+                    <span className="text-xs text-slate-700 leading-relaxed">
+                      <strong className="block text-slate-900 font-medium">
+                        AI conversational auto-reply to incoming buyer messages
+                      </strong>
+                      Remembers each buyer&apos;s chat history, answers
+                      questions naturally using your live property listings, and
+                      updates their CRM lead record automatically.
+                    </span>
+                  </label>
+
+                  <div className="pl-7 space-y-2">
+                    <label className="block text-[11px] font-medium text-slate-600">
+                      Assistant Instructions (optional — tone, language,
+                      neighborhoods, office hours)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={waAssistantPrompt}
+                        onChange={(e) => setWaAssistantPrompt(e.target.value)}
+                        placeholder="e.g. Reply warmly in English or Hinglish. Offer site visits between 10am–6pm."
+                        className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingWaPrompt}
+                        onClick={handleSaveWaAssistantPrompt}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        {savingWaPrompt ? 'Saving...' : 'Save'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {(waConnectNotice || waStatus?.lastError) && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                      waConnectNotice?.type === 'success'
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                    }`}
+                  >
+                    {waConnectNotice?.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{waConnectNotice?.text || waStatus?.lastError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Send WhatsApp Message */}
+              <form
+                onSubmit={handleSendTestWhatsApp}
+                className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      Send WhatsApp Message
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Send a direct message from your linked WhatsApp number to
+                      any buyer.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      Recipient Phone (with country code)
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={sendToPhone}
+                      onChange={(e) => setSendToPhone(e.target.value)}
+                      placeholder="+91 98765 43210 or +1 310 555 0199"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Message
+                      </label>
+                      <button
+                        type="button"
+                        disabled={draftingWaReply}
+                        onClick={handleDraftWaMessage}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {draftingWaReply ? 'Drafting...' : 'AI Draft'}
+                      </button>
+                    </div>
+                    <textarea
+                      rows={5}
+                      required
+                      value={sendMessageText}
+                      onChange={(e) => setSendMessageText(e.target.value)}
+                      placeholder="Type your message, or type a quick note (e.g. 'follow up on 3BHK visit') and click AI Draft..."
+                      className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none resize-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {waSendNotice && (
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                        waSendNotice.type === 'success'
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {waSendNotice.type === 'success' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{waSendNotice.text}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={sendingWaTest || !waStatus?.connected}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {sendingWaTest
+                      ? 'Sending...'
+                      : waStatus?.connected
+                      ? 'Send WhatsApp Message'
+                      : 'Link WhatsApp First'}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Recent WhatsApp Activity */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col">
+              <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 mb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Recent WhatsApp Activity
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Inbound buyer inquiries and outbound replies logged for this
+                    workspace.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => fetchWhatsAppStatus(false)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Refresh
+                </button>
+              </div>
+
+              {!waStatus?.recentMessages ||
+              waStatus.recentMessages.length === 0 ? (
+                <div className="flex flex-col items-center justify-center text-center py-8 px-4">
+                  <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mb-3">
+                    <MessageSquare className="w-5 h-5" />
+                  </div>
+                  <p className="text-sm font-medium text-slate-800">
+                    No WhatsApp messages yet
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                    Once your phone is linked via QR code, incoming buyer
+                    messages and replies sent from the CRM will appear here.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                  {waStatus.recentMessages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="rounded-xl border border-slate-200 p-3.5 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex items-start gap-2.5">
+                        <div
+                          className={`mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                            msg.direction === 'inbound'
+                              ? 'bg-blue-50 text-blue-700'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {msg.direction === 'inbound' ? (
+                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                          ) : (
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {msg.name}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500">
+                              {msg.phone}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap break-words">
+                            {msg.body}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                        {new Date(msg.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================= */}
+        {/* SECTION 3: GMAIL INBOX, LEAD IMPORT & AI REPLY                    */}
+        {/* ================================================================= */}
+        {section === 'gmail' && (
+          <GmailChannelPanel
+            googleEmail={googleEmail}
+            googleToken={googleToken}
+            leads={leads}
+            properties={properties}
+            llmSettings={llmSettings}
+            onConnectGoogle={onConnectGoogle}
+            onDisconnectGoogle={onDisconnectGoogle}
+            onUniversalStatusChange={setUniversalEmailConnected}
+            onLeadCaptured={onLeadCaptured}
+            onLogActivity={onLogActivity}
+            prefillDraft={gmailPrefill}
+            onClearPrefillDraft={() => setGmailPrefill(null)}
+          />
+        )}
+
+        {/* ================================================================= */}
+        {/* SECTION 4: INSTAGRAM BUSINESS DMs, REEL COMMENTS & AI REPLIES     */}
+        {/* ================================================================= */}
+        {section === 'instagram' && (
+          <InstagramChannelPanel
+            properties={properties}
+            llmSettings={llmSettings}
+            leadFormUrl={fullFormUrl}
+            onConnectionChange={setInstagramConnected}
+            onLeadCaptured={onLeadCaptured}
+            onLogActivity={onLogActivity}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
