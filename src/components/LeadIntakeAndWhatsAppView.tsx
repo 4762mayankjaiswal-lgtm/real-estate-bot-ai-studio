@@ -22,6 +22,7 @@ import {
   Loader2,
   Mail,
   Instagram,
+  Facebook,
 } from 'lucide-react';
 import {
   ClientLead,
@@ -31,6 +32,7 @@ import {
 import { LlmProviderSettings } from './GuidedOnboardingModal';
 import { GmailChannelPanel } from './GmailChannelPanel';
 import { InstagramChannelPanel } from './InstagramChannelPanel';
+import { FacebookChannelPanel } from './FacebookChannelPanel';
 
 interface QualificationResult {
   score: number;
@@ -127,10 +129,11 @@ export const LeadIntakeAndWhatsAppView: React.FC<
   onLogActivity,
 }) => {
   const [section, setSection] = useState<
-    'lead_form' | 'whatsapp' | 'gmail' | 'instagram'
+    'lead_form' | 'whatsapp' | 'gmail' | 'instagram' | 'facebook'
   >('lead_form');
   const [universalEmailConnected, setUniversalEmailConnected] = useState(false);
   const [instagramConnected, setInstagramConnected] = useState(false);
+  const [facebookConnected, setFacebookConnected] = useState(false);
   const [gmailPrefill, setGmailPrefill] = useState<{
     to: string;
     recipientName: string;
@@ -819,11 +822,11 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             </h1>
             <p className="text-sm text-slate-500 mt-1">
               Capture website inquiries, match properties automatically, and
-              reply over WhatsApp and Gmail.
+              reply across WhatsApp, Email, Instagram, and Facebook.
             </p>
           </div>
 
-          <div className="inline-flex rounded-xl bg-slate-200/70 p-1 self-start sm:self-auto">
+          <div className="inline-flex flex-wrap rounded-xl bg-slate-200/70 p-1 self-start sm:self-auto">
             <button
               type="button"
               onClick={() => setSection('lead_form')}
@@ -883,6 +886,23 @@ export const LeadIntakeAndWhatsAppView: React.FC<
               <Instagram className="w-3.5 h-3.5" />
               Instagram
               {instagramConnected && (
+                <span className="text-[11px] font-medium text-emerald-700">
+                  · Live
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection('facebook')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                section === 'facebook'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Facebook className="w-3.5 h-3.5" />
+              Facebook
+              {facebookConnected && (
                 <span className="text-[11px] font-medium text-emerald-700">
                   · Live
                 </span>
@@ -2066,6 +2086,21 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             llmSettings={llmSettings}
             leadFormUrl={fullFormUrl}
             onConnectionChange={setInstagramConnected}
+            onLeadCaptured={onLeadCaptured}
+            onLogActivity={onLogActivity}
+          />
+        )}
+
+        {/* ================================================================= */}
+        {/* SECTION 5: FACEBOOK PAGE, MESSENGER DMs, COMMENTS & LEAD ADS      */}
+        {/* ================================================================= */}
+        {section === 'facebook' && (
+          <FacebookChannelPanel
+            properties={properties}
+            llmSettings={llmSettings}
+            leadFormUrl={fullFormUrl}
+            onConnectionChange={setFacebookConnected}
+            onInstagramAutoConnected={setInstagramConnected}
             onLeadCaptured={onLeadCaptured}
             onLogActivity={onLogActivity}
           />

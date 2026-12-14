@@ -111,6 +111,28 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     e.preventDefault();
     setLoginError(null);
     setIsVerifyingLicense(true);
+
+    const normalizedEmail = loginEmail.trim().toLowerCase();
+    const normalizedSecret =
+      authMode === 'license'
+        ? licenseKeyInput.trim().toLowerCase()
+        : loginPassword.trim().toLowerCase();
+    const isTemporaryWord =
+      (authMode === 'login' || authMode === 'license') &&
+      normalizedEmail === 'temporary' &&
+      normalizedSecret === 'temporary';
+
+    const unlockStaticTemporaryWorkspace = () => {
+      onUnlockSuccess({
+        role: 'CLIENT',
+        agencyName: `${brandName} Preview`,
+        clientName: 'Temporary Access',
+        clientEmail: 'temporary',
+        licenseKey: 'temporary',
+        planTier: 'Enterprise',
+      });
+    };
+
     try {
       const endpoint =
         authMode === 'login'
@@ -139,8 +161,25 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        if (isTemporaryWord) {
+          unlockStaticTemporaryWorkspace();
+          return;
+        }
+        setLoginError(
+          'This static deployment does not have a live auth server connected yet. Use "temporary" as both ID and password/key to open the workspace preview.'
+        );
+        return;
+      }
+
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
+        if (resp.status === 404 && isTemporaryWord) {
+          unlockStaticTemporaryWorkspace();
+          return;
+        }
         setLoginError(
           data.error ||
             'Authentication failed. Verify your email, password, or active brokerage license key.'
@@ -152,6 +191,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         });
       }
     } catch (err: any) {
+      if (isTemporaryWord) {
+        unlockStaticTemporaryWorkspace();
+        return;
+      }
       setLoginError(err?.message || 'Unable to sign in to workspace.');
     } finally {
       setIsVerifyingLicense(false);

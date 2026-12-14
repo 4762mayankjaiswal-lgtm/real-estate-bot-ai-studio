@@ -37,6 +37,7 @@ import { registerMetaOAuthAndWebhookRoutes } from './server/metaOAuthRouter';
 import { registerZorchaInstagramRoutes } from './server/zorchaRouter';
 import { registerLeadIntakeAndWhatsAppRoutes } from './server/leadIntakeWhatsappRouter';
 import { registerInstagramChannelRoutes } from './server/instagramChannelRouter';
+import { registerFacebookChannelRoutes } from './server/facebookChannelRouter';
 import { registerPublicLegalPages } from './server/publicLegalPagesRouter';
 
 const PORT = 3000;
@@ -5093,6 +5094,43 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       });
     }
 
+    // Support the seeded 'temporary' workspace sign-in directly on Email Sign In as well as License Key
+    if (
+      cleanEmail === 'temporary' &&
+      cleanPassword.trim().toLowerCase() === 'temporary'
+    ) {
+      const state = loadB2BPortalState();
+      const tempLic = state.licenses.find(
+        (l) =>
+          (l.id === 'lic_temporary' ||
+            String(l.licenseKey || '').toLowerCase() === 'temporary') &&
+          l.status === 'ACTIVE'
+      );
+      if (tempLic) {
+        tempLic.lastLoginAt = new Date().toISOString();
+        saveB2BPortalState(state);
+        const tenantId = deriveTenantIdFromLicense(tempLic.licenseKey, 'CLIENT');
+        const sessionPayload = {
+          tenantId,
+          role: 'CLIENT' as const,
+          agencyName: tempLic.agencyName,
+          clientName: tempLic.clientName,
+          clientEmail: tempLic.clientEmail,
+          licenseKey: tempLic.licenseKey,
+          planTier: tempLic.planTier,
+          issuedAt: Date.now(),
+        };
+        const signedToken = signTenantSession(sessionPayload);
+        setTenantSessionCookie(res, signedToken);
+        return res.json({
+          ok: true,
+          role: 'CLIENT',
+          token: signedToken,
+          session: sessionPayload,
+        });
+      }
+    }
+
     const accounts = loadTenantAccounts();
     const acct = accounts.find((a) => a.email.toLowerCase() === cleanEmail);
     if (!acct || !acct.passwordSalt || !acct.passwordHash) {
@@ -5551,6 +5589,27 @@ ${JSON.stringify(reminderItems, null, 2)}`;
   });
 
   registerInstagramChannelRoutes(app, {
+    callLlmJson: (params) =>
+      callUniversalLlmJson({
+        provider: params.provider as SupportedLlmProvider,
+        model: params.model,
+        apiKey: params.apiKey,
+        customBaseUrl: params.customBaseUrl,
+        systemInstruction: params.systemInstruction,
+        userPrompt: params.userPrompt,
+      }),
+    getLegacyAdminLlm: () => {
+      const legacy = loadVault();
+      return {
+        provider: legacy.llmProvider || 'openai',
+        model: legacy.llmModel || 'gpt-4o-mini',
+        baseUrl: legacy.llmBaseUrl || '',
+        apiKey: getSecretPlain('CUSTOM_LLM_API_KEY'),
+      };
+    },
+  });
+
+  registerFacebookChannelRoutes(app, {
     callLlmJson: (params) =>
       callUniversalLlmJson({
         provider: params.provider as SupportedLlmProvider,

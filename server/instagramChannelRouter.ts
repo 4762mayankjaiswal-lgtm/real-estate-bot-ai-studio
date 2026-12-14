@@ -291,6 +291,43 @@ export function registerInstagramChannelRoutes(
             ? `@${String(ig.username).replace(/^@/, '')}`
             : String(ig.name || ig.id);
           resolvedDisplayName = `${resolvedHandle} (${matchedPage.name})`;
+          if (matchedPage.access_token) {
+            setTenantSecretPlain(
+              tenant.tenantId,
+              'FACEBOOK_PAGE_TOKEN',
+              String(matchedPage.access_token)
+            );
+            setTenantSecretPlain(
+              tenant.tenantId,
+              'FACEBOOK_PAGE_ID',
+              resolvedPageId
+            );
+          }
+          // Auto-link Facebook Page alongside Instagram
+          const fbVault = loadTenantVault(tenant.tenantId) as any;
+          fbVault.configs = fbVault.configs || {};
+          fbVault.configs.facebook = {
+            accountHandle: String(matchedPage.name || `Page ${resolvedPageId}`),
+            verified: true,
+            verifiedDetail: `Auto-linked via Instagram (${resolvedHandle})`,
+            authMethod: 'direct_token',
+            metaAssetId: resolvedPageId,
+            metaPageId: resolvedPageId,
+            linkedIgId: resolvedIgId,
+            linkedIgHandle: resolvedHandle,
+            updatedAt: new Date().toISOString(),
+          };
+          saveTenantVault(tenant.tenantId, fbVault);
+          registerAssetRoute({
+            assetId: resolvedPageId,
+            channelId: 'facebook',
+            tenantId: tenant.tenantId,
+            agencyName: tenant.agencyName,
+            accountHandle: String(matchedPage.name || resolvedPageId),
+            displayName: String(matchedPage.name || resolvedPageId),
+            pageId: resolvedPageId,
+            connectedAt: new Date().toISOString(),
+          });
         } else {
           // Fallback: token may already be a Page token or Instagram User token
           const meRes = await fetch(
@@ -323,10 +360,13 @@ export function registerInstagramChannelRoutes(
         }
       }
 
+      const tokenToStore =
+        getTenantSecretPlain(tenant.tenantId, 'FACEBOOK_PAGE_TOKEN') ||
+        accessToken;
       setTenantSecretPlain(
         tenant.tenantId,
         'INSTAGRAM_ACCESS_TOKEN',
-        accessToken
+        tokenToStore
       );
       setTenantSecretPlain(
         tenant.tenantId,
