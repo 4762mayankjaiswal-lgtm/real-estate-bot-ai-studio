@@ -1,0 +1,12 @@
+{
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/home", "destination": "/home/index.html" },
+    { "source": "/privacy", "destination": "/privacy/index.html" },
+    { "source": "/privacy-policy", "destination": "/privacy/index.html" },
+    { "source": "/terms", "destination": "/terms/index.html" },
+    { "source": "/terms-of-service", "destination": "/terms/index.html" },
+    { "source": "/data-deletion", "destination": "/data-deletion/index.html" },
+    { "source": "/((?!api/|assets/|home|privacy|terms|data-deletion).*)", "destination": "/index.html" }
+  ]
+}
