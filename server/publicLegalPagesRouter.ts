@@ -43,6 +43,7 @@ function renderLayout(params: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="google-site-verification" content="CVg7BDlJyuzMzJ4VjjJ39H2N470EcAkQyzT-nert3j8" />
   <title>${params.title} — ${APP_NAME}</title>
   <meta name="description" content="${params.description}" />
   <style>
