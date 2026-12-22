@@ -11,8 +11,6 @@ import {
   Building2,
   Users,
   MessageSquare,
-  ChevronDown,
-  ChevronUp,
   CheckCircle2,
   Mail,
   Trash2,
@@ -37,12 +35,12 @@ import {
   Terminal,
   UserCheck,
   Globe,
-  PanelRightClose,
-  PanelRightOpen,
   ExternalLink,
   BookOpen,
   ShieldCheck,
   Download,
+  MoreHorizontal,
+  Calendar,
 } from 'lucide-react';
 import {
   AIEmployee,
@@ -92,17 +90,91 @@ import {
   BrokeragePerformanceView,
 } from './components/BrokerageCharts';
 import {
-  BotLogsDropdownPopover,
   BotLogsSidePanel,
   HumanAgentsDirectoryView,
   LeadAiAnalysisModal,
 } from './components/BotLogsAndHumanAgents';
+
+function renderRichMessageText(
+  text: string,
+  isUserBubble: boolean
+): React.ReactNode {
+  if (!text) return null;
+  const linkClass = isUserBubble
+    ? 'underline font-medium text-amber-200 hover:text-white break-all'
+    : 'underline font-medium text-emerald-700 hover:text-emerald-900 break-all';
+
+  // Match either markdown [label](https://...) or bare https?://... URLs
+  const pattern = /(\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()]+)/g;
+  const parts = text.split(pattern);
+
+  return parts.map((part, idx) => {
+    if (!part) return null;
+
+    const mdMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (mdMatch) {
+      const label = mdMatch[1];
+      const href = mdMatch[2];
+      try {
+        const parsed = new URL(href);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return (
+            <a
+              key={idx}
+              href={parsed.toString()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={linkClass}
+            >
+              {label}
+            </a>
+          );
+        }
+      } catch {
+        return <React.Fragment key={idx}>{part}</React.Fragment>;
+      }
+    }
+
+    if (/^https?:\/\//.test(part)) {
+      const trimmed = part.replace(/[.,;:!?]+$/, '');
+      const trailing = part.slice(trimmed.length);
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return (
+            <React.Fragment key={idx}>
+              <a
+                href={parsed.toString()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={linkClass}
+              >
+                {trimmed}
+              </a>
+              {trailing}
+            </React.Fragment>
+          );
+        }
+      } catch {
+        return <React.Fragment key={idx}>{part}</React.Fragment>;
+      }
+    }
+
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 import {
   LandingPageView,
   ActiveLicenseSession,
+  ClientPermissions,
 } from './components/LandingPageView';
-import { AdminLicenseEnquiriesView } from './components/AdminLicenseEnquiriesView';
+import {
+  AdminLicenseEnquiriesView,
+  DEFAULT_FULL_PERMISSIONS,
+} from './components/AdminLicenseEnquiriesView';
 import { LeadIntakeAndWhatsAppView } from './components/LeadIntakeAndWhatsAppView';
+import { AiBuyerCallsView } from './components/AiBuyerCallsView';
 
 function getTenantSessionHeaders(): Record<string, string> {
   const token =
@@ -116,6 +188,7 @@ type MainTab =
   | 'chat'
   | 'properties'
   | 'leads'
+  | 'voice_qualifier'
   | 'human_agents'
   | 'performance'
   | 'lead_intake'
@@ -173,6 +246,9 @@ export function App() {
   const [selectedEmployeeId, setSelectedEmployeeId] =
     useState<EmployeeId>('clara');
   const [activeTab, setActiveTab] = useState<MainTab>('chat');
+  const [voiceCallTargetLeadId, setVoiceCallTargetLeadId] = useState<
+    string | null
+  >(null);
   const [leadsSubTab, setLeadsSubTab] = useState<
     'dashboard' | 'funnel' | 'table'
   >('funnel');
@@ -187,6 +263,7 @@ export function App() {
   const [bulkAgentTarget, setBulkAgentTarget] = useState<string>('');
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [bulkActionNotice, setBulkActionNotice] = useState<string | null>(null);
+  const [openLeadMenuId, setOpenLeadMenuId] = useState<string | null>(null);
   const selectAllLeadsCheckboxRef = useRef<HTMLInputElement | null>(null);
 
   // B2B License Lock & Public Landing Page State
@@ -208,6 +285,122 @@ export function App() {
   const [adminPortalSubTab, setAdminPortalSubTab] = useState<
     'licenses' | 'enquiries' | 'settings'
   >('licenses');
+  const [portalSettings, setPortalSettings] = useState<{
+    brandName: string;
+    tagline: string;
+    whatsappNumber: string;
+    calendlyUrl: string;
+    notificationEmail: string;
+    backendUrl: string;
+  }>({
+    brandName: 'Atelier Estate AI',
+    tagline: 'Real Estate AI Workforce & CRM',
+    whatsappNumber: '',
+    calendlyUrl: '',
+    notificationEmail: 'khushi4762@gmail.com',
+    backendUrl: typeof window !== 'undefined' ? window.location.origin : '',
+  });
+
+  const isAdminSession = licenseSession?.role === 'ADMIN';
+  const clientPermissions: ClientPermissions = isAdminSession
+    ? DEFAULT_FULL_PERMISSIONS
+    : {
+        ...DEFAULT_FULL_PERMISSIONS,
+        ...(licenseSession?.permissions || {}),
+      };
+
+  const getFirstAllowedTab = useCallback(
+    (perms: ClientPermissions, isAdmin: boolean): MainTab => {
+      if (isAdmin) return 'b2b_portal';
+      if (perms.assistantAndCalls) return 'chat';
+      if (perms.channelsAndIntake) return 'lead_intake';
+      if (perms.leadsCrm) return 'leads';
+      if (perms.properties) return 'properties';
+      if (perms.aiBuyerCalls) return 'voice_qualifier';
+      if (perms.humanAgents) return 'human_agents';
+      if (perms.performance) return 'performance';
+      return 'chat';
+    },
+    []
+  );
+
+  useEffect(() => {
+    fetch('/api/public/portal-config')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.ok && data?.settings) {
+          setPortalSettings((prev) => ({ ...prev, ...data.settings }));
+        }
+      })
+      .catch(() => {});
+  }, [showPublicLandingPage]);
+
+  useEffect(() => {
+    if (!licenseSession?.token) return;
+    fetch('/api/auth/verify-session', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: licenseSession.token }),
+    })
+      .then(async (r) => {
+        if (r.status === 401 || r.status === 403) {
+          setLicenseSession(null);
+          localStorage.removeItem('atelier_license_session_v1');
+          localStorage.removeItem('atelier_license_token_v1');
+          setShowPublicLandingPage(true);
+          return null;
+        }
+        return r.json();
+      })
+      .then((data) => {
+        if (data?.ok && data?.session) {
+          setLicenseSession((prev) => {
+            if (!prev) return prev;
+            const merged: ActiveLicenseSession = {
+              ...prev,
+              ...data.session,
+              token: prev.token,
+            };
+            localStorage.setItem(
+              'atelier_license_session_v1',
+              JSON.stringify(merged)
+            );
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
+  }, [licenseSession?.token]);
+
+  useEffect(() => {
+    if (!licenseSession) return;
+    const allowedMap: Record<MainTab, boolean> = {
+      chat: isAdminSession || clientPermissions.assistantAndCalls,
+      lead_intake: isAdminSession || clientPermissions.channelsAndIntake,
+      leads: isAdminSession || clientPermissions.leadsCrm,
+      properties: isAdminSession || clientPermissions.properties,
+      voice_qualifier: isAdminSession || clientPermissions.aiBuyerCalls,
+      human_agents: isAdminSession || clientPermissions.humanAgents,
+      performance: isAdminSession || clientPermissions.performance,
+      b2b_portal: isAdminSession,
+    };
+    if (!allowedMap[activeTab]) {
+      setActiveTab(getFirstAllowedTab(clientPermissions, isAdminSession));
+    }
+  }, [
+    activeTab,
+    licenseSession,
+    isAdminSession,
+    clientPermissions.assistantAndCalls,
+    clientPermissions.channelsAndIntake,
+    clientPermissions.leadsCrm,
+    clientPermissions.properties,
+    clientPermissions.aiBuyerCalls,
+    clientPermissions.humanAgents,
+    clientPermissions.performance,
+    getFirstAllowedTab,
+  ]);
 
   // 2. State: Properties Database (CRUD)
   const [properties, setProperties] = useState<PropertyListing[]>(() => {
@@ -285,7 +478,6 @@ export function App() {
     return INITIAL_BOT_LOGS;
   });
   const [logsSidePanelOpen, setLogsSidePanelOpen] = useState<boolean>(false);
-  const [logsDropdownOpen, setLogsDropdownOpen] = useState<boolean>(false);
 
   const appendBotLog = (entry: {
     employeeId?: EmployeeId;
@@ -524,10 +716,18 @@ export function App() {
 
   // Hydrate workspace state from Backend (/api/brokerage/workspace) scoped to active tenant
   const hydratedFromServerRef = useRef(false);
+  const seenServerLeadIdsRef = useRef<Set<string>>(new Set());
+  const seenServerMeetingIdsRef = useRef<Set<string>>(new Set());
+  const seenAutopilotEventIdsRef = useRef<Set<string>>(new Set());
+  const autopilotInitializedRef = useRef(false);
   const [serverHasLlmKey, setServerHasLlmKey] = useState(false);
   useEffect(() => {
     if (!licenseSession) return;
     hydratedFromServerRef.current = false;
+    autopilotInitializedRef.current = false;
+    seenServerLeadIdsRef.current = new Set();
+    seenServerMeetingIdsRef.current = new Set();
+    seenAutopilotEventIdsRef.current = new Set();
     fetch('/api/brokerage/workspace', {
       credentials: 'include',
       headers: getTenantSessionHeaders(),
@@ -546,12 +746,16 @@ export function App() {
             setProperties(ws.properties);
           }
           if (Array.isArray(ws.leads)) {
+            ws.leads.forEach((l: any) => l?.id && seenServerLeadIdsRef.current.add(String(l.id)));
             setLeads(ws.leads);
           }
           if (Array.isArray(ws.reminders)) {
             setReminders(ws.reminders);
           }
           if (Array.isArray(ws.scheduledMeetings)) {
+            ws.scheduledMeetings.forEach(
+              (m: any) => m?.id && seenServerMeetingIdsRef.current.add(String(m.id))
+            );
             setScheduledMeetings(ws.scheduledMeetings);
           }
         }
@@ -687,18 +891,120 @@ export function App() {
           setLeads((prevLeads) => {
             const existingIds = new Set(prevLeads.map((l) => l.id));
             const incoming = cfg.recentCaptures.filter(
-              (l: any) => l && l.id && !existingIds.has(l.id)
+              (l: any) =>
+                l &&
+                l.id &&
+                !existingIds.has(l.id) &&
+                !seenServerLeadIdsRef.current.has(String(l.id))
             );
             if (incoming.length === 0) return prevLeads;
+            incoming.forEach((l: any) => seenServerLeadIdsRef.current.add(String(l.id)));
             return [...incoming, ...prevLeads];
           });
+        })
+        .catch(() => {});
+
+      // Sync background server-captured leads & calendar bookings (Gmail, WhatsApp, IG, FB, Calendar)
+      fetch('/api/brokerage/workspace', {
+        credentials: 'include',
+        headers: token ? { 'X-Tenant-Session': token } : {},
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          const ws = data?.workspace;
+          if (!ws) return;
+          if (Array.isArray(ws.leads) && ws.leads.length > 0) {
+            const freshLeads = ws.leads.filter(
+              (l: any) =>
+                l &&
+                l.id &&
+                l.serverAutoCaptured &&
+                !seenServerLeadIdsRef.current.has(String(l.id))
+            );
+            if (freshLeads.length > 0) {
+              freshLeads.forEach((l: any) =>
+                seenServerLeadIdsRef.current.add(String(l.id))
+              );
+              setLeads((prevLeads) => {
+                const prevIds = new Set(prevLeads.map((p) => p.id));
+                const toAdd = freshLeads.filter((fl: any) => !prevIds.has(fl.id));
+                return toAdd.length > 0 ? [...toAdd, ...prevLeads] : prevLeads;
+              });
+            }
+          }
+          if (
+            Array.isArray(ws.scheduledMeetings) &&
+            ws.scheduledMeetings.length > 0
+          ) {
+            const freshMeetings = ws.scheduledMeetings.filter(
+              (m: any) =>
+                m &&
+                m.id &&
+                m.serverAutoCaptured &&
+                !seenServerMeetingIdsRef.current.has(String(m.id))
+            );
+            if (freshMeetings.length > 0) {
+              freshMeetings.forEach((m: any) =>
+                seenServerMeetingIdsRef.current.add(String(m.id))
+              );
+              setScheduledMeetings((prevMeetings) => {
+                const prevIds = new Set(prevMeetings.map((p) => p.id));
+                const toAdd = freshMeetings.filter(
+                  (fm: any) => !prevIds.has(fm.id)
+                );
+                return toAdd.length > 0 ? [...toAdd, ...prevMeetings] : prevMeetings;
+              });
+            }
+          }
+        })
+        .catch(() => {});
+
+      // Sync live 24/7 autopilot events into Activity Logs
+      fetch('/api/autopilot/status', {
+        credentials: 'include',
+        headers: token ? { 'X-Tenant-Session': token } : {},
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          const events = Array.isArray(data?.autopilot?.recentEvents)
+            ? data.autopilot.recentEvents
+            : [];
+          if (!autopilotInitializedRef.current) {
+            autopilotInitializedRef.current = true;
+            events.forEach((ev: any) =>
+              ev?.id && seenAutopilotEventIdsRef.current.add(String(ev.id))
+            );
+            return;
+          }
+          const unseen = events.filter(
+            (ev: any) =>
+              ev?.id && !seenAutopilotEventIdsRef.current.has(String(ev.id))
+          );
+          for (const ev of unseen.reverse()) {
+            seenAutopilotEventIdsRef.current.add(String(ev.id));
+            appendBotLog({
+              employeeId: ev.channel === 'Calendar' ? 'elena' : 'marcus',
+              category:
+                ev.type === 'auto_replied'
+                  ? 'CHANNEL_DISPATCH'
+                  : 'WEBSITE_LEAD',
+              status: 'SUCCESS',
+              title: `${ev.channel} · ${ev.sender}`,
+              detail: ev.summary,
+              channelOrTool: ev.channel,
+            });
+          }
         })
         .catch(() => {});
     };
 
     syncWebsiteLeads();
     const interval = setInterval(syncWebsiteLeads, 4000);
-    return () => clearInterval(interval);
+    window.addEventListener('atelier:autopilot-synced', syncWebsiteLeads);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('atelier:autopilot-synced', syncWebsiteLeads);
+    };
   }, [humanAgents, licenseSession?.tenantId, licenseSession?.token]);
 
   // Background Reminder Notification Watcher (Checks due reminders every 3 seconds)
@@ -774,16 +1080,27 @@ export function App() {
           };
         });
       }
+      const nangoEmailCfg = data.configs?.nango_email;
+      const nangoCalendarCfg =
+        data.configs?.nango_calendar?.verified
+          ? data.configs.nango_calendar
+          : data.configs?.nango_calendly;
+      const nangoFacebookCfg = data.configs?.nango_facebook;
+      const nangoInstagramCfg = data.configs?.nango_instagram;
+
       const serverEmailConfigured = Boolean(
-        (data.entries.GMAIL_SMTP_APP_PASSWORD?.configured ||
+        ((data.entries.GMAIL_SMTP_APP_PASSWORD?.configured ||
           data.entries.RESEND_API_KEY?.configured ||
           data.entries.BREVO_API_KEY?.configured) &&
-          data.configs?.gmail?.verified
+          data.configs?.gmail?.verified) ||
+          nangoEmailCfg?.verified
       );
       if (serverEmailConfigured) {
         setGmailSmtpVerified(true);
-        if (data.configs?.gmail?.accountHandle) {
-          setGoogleEmail(data.configs.gmail.accountHandle);
+        const activeHandle =
+          data.configs?.gmail?.accountHandle || nangoEmailCfg?.accountHandle;
+        if (activeHandle) {
+          setGoogleEmail(activeHandle);
         }
       }
       setTools((prev) =>
@@ -795,13 +1112,43 @@ export function App() {
               ...t,
               connected: isConnected,
               accountHandle:
-                cfg?.accountHandle || googleEmail || t.accountHandle || '',
+                cfg?.accountHandle ||
+                nangoEmailCfg?.accountHandle ||
+                googleEmail ||
+                t.accountHandle ||
+                '',
               accounts: Array.isArray(cfg?.accounts)
                 ? cfg.accounts
                 : t.accounts || [],
               lastSync: isConnected
-                ? cfg?.verifiedDetail || 'Verified'
+                ? cfg?.verifiedDetail ||
+                  nangoEmailCfg?.verifiedDetail ||
+                  'Verified'
                 : 'Not connected',
+            };
+          }
+          if (t.id === 'google_calendar' && !cfg?.verified && nangoCalendarCfg?.verified) {
+            return {
+              ...t,
+              connected: true,
+              accountHandle: nangoCalendarCfg.accountHandle || '',
+              lastSync: nangoCalendarCfg.verifiedDetail || 'Connected via Nango',
+            };
+          }
+          if (t.id === 'facebook' && !cfg?.verified && nangoFacebookCfg?.verified) {
+            return {
+              ...t,
+              connected: true,
+              accountHandle: nangoFacebookCfg.accountHandle || '',
+              lastSync: nangoFacebookCfg.verifiedDetail || 'Connected via Nango',
+            };
+          }
+          if (t.id === 'instagram' && !cfg?.verified && nangoInstagramCfg?.verified) {
+            return {
+              ...t,
+              connected: true,
+              accountHandle: nangoInstagramCfg.accountHandle || '',
+              lastSync: nangoInstagramCfg.verifiedDetail || 'Connected via Nango',
             };
           }
           if (cfg && cfg.verified) {
@@ -835,6 +1182,16 @@ export function App() {
     void syncVaultStatus();
   }, [syncVaultStatus, licenseSession?.tenantId, licenseSession?.token]);
 
+  useEffect(() => {
+    const handleNangoUpdate = () => {
+      void syncVaultStatus();
+    };
+    window.addEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    return () => {
+      window.removeEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    };
+  }, [syncVaultStatus]);
+
   const activeEmployee =
     employees.find((e) => e.id === selectedEmployeeId) ||
     employees[0] ||
@@ -851,7 +1208,11 @@ export function App() {
     setGoogleToken(auth.accessToken);
     await fetch('/api/channels/accounts/manage', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({
         toolId: 'gmail',
         action: 'register_oauth',
@@ -861,7 +1222,11 @@ export function App() {
     }).catch(() => {});
     await fetch('/api/channels/accounts/manage', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({
         toolId: 'google_calendar',
         action: 'register_oauth',
@@ -896,7 +1261,11 @@ export function App() {
   const handleConnectGmailSmtp = async (email: string, appPassword: string) => {
     const resp = await fetch('/api/email/verify-smtp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({ email, appPassword }),
     });
     const data = await resp.json();
@@ -946,7 +1315,11 @@ export function App() {
   }) => {
     const resp = await fetch('/api/email/verify-provider', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({
         provider,
         apiKey,
@@ -995,7 +1368,11 @@ export function App() {
     await disconnectGoogleWorkspace();
     await fetch('/api/vault/clear', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({
         keyNames: [
           'GMAIL_SMTP_USER',
@@ -1134,7 +1511,11 @@ export function App() {
   ) => {
     const resp = await fetch('/api/channels/accounts/manage', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({ toolId, action, accountId }),
     });
     const data = await resp.json();
@@ -1171,7 +1552,11 @@ export function App() {
     }
     await fetch('/api/vault/clear', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getTenantSessionHeaders(),
+      },
       body: JSON.stringify({ keyNames: secretKeys, channelId: toolId }),
     });
     setTools((prev) =>
@@ -1286,6 +1671,8 @@ export function App() {
 
       const data = await response.json();
       const action = data.proposedAction || { actionType: 'NONE' };
+      const executedViaMcp =
+        Array.isArray(data.nangoMcpCalls) && data.nangoMcpCalls.length > 0;
 
       // Automatically execute DB_ADD_LEAD, DB_ADD_PROPERTY, CONTACT_HUMAN_AGENT, or GMAIL_SEND when requested in chat
       let extraExecutionNote = '';
@@ -1353,6 +1740,15 @@ export function App() {
           detail: `${newProp.address} · ${newProp.priceFormatted}`,
           channelOrTool: 'Properties DB',
         });
+      } else if (executedViaMcp) {
+        appendBotLog({
+          employeeId: activeEmployee.id,
+          category: 'AI_TASK',
+          status: 'SUCCESS',
+          title: data.actionSummary || `Executed Nango MCP Tool`,
+          detail: `Tools: ${data.nangoMcpCalls.join(', ')}`,
+          channelOrTool: 'Nango MCP',
+        });
       } else if (
         action.actionType === 'GMAIL_SEND' ||
         action.actionType === 'CONTACT_HUMAN_AGENT'
@@ -1413,7 +1809,11 @@ export function App() {
           } else if (gmailSmtpVerified) {
             const smtpRes = await fetch('/api/email/send-smtp', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                ...getTenantSessionHeaders(),
+              },
               body: JSON.stringify({ to: recipient, subject, body }),
             });
             const smtpData = await smtpRes.json();
@@ -1445,8 +1845,8 @@ export function App() {
           extraExecutionNote = `❌ EMAIL WAS NOT SENT to ${
             recipient || '(recipient)'
           }.\nReason: ${
-            emailErr?.message || 'Email not connected'
-          }\n\n👉 Click "Connected Apps & Website" in the bottom-left corner -> "Email & Gmail" to connect Resend, Brevo, Google OAuth, or a Gmail App Password.`;
+            emailErr?.message || 'Gmail is not connected yet'
+          }\n\n👉 Open "Channels & Lead Intake" -> "Gmail" to connect your Gmail account via Nango.`;
           appendBotLog({
             employeeId: activeEmployee.id,
             category: matchedHumanAgent ? 'HUMAN_AGENT_HANDOFF' : 'EMAIL_SENT',
@@ -1470,7 +1870,7 @@ export function App() {
         if (!toolObj?.connected) {
           action.executed = false;
           action.executionResult = `Blocked: ${channelLabel} is NOT connected yet.`;
-          extraExecutionNote = `❌ MESSAGE WAS NOT SENT VIA ${channelLabel.toUpperCase()}.\nReason: ${channelLabel} is currently NOT connected.\n\n👉 Click "Step-by-Step Setup & Templates" in the top bar (or "Connected Apps & Website" -> "${channelLabel}") to either:\n1. Download our 1-Click Make.com / n8n Automation Blueprint (.json) pre-configured with your CRM URL, OR\n2. Paste your Official ${channelLabel} API Key.`;
+          extraExecutionNote = `❌ MESSAGE WAS NOT SENT VIA ${channelLabel.toUpperCase()}.\nReason: ${channelLabel} is currently not connected.\n\n👉 Open "Channels & Lead Intake" to connect ${channelLabel} in one click.`;
           appendBotLog({
             employeeId: activeEmployee.id,
             category: 'AI_TASK',
@@ -1596,7 +1996,7 @@ export function App() {
         );
         if (!calConnected) {
           action.executed = false;
-          extraExecutionNote = `⚠️ CALENDAR / EMAIL NOT CONNECTED YET.\nI prepared the showing details below, but no calendar invite was emailed because neither Google Calendar nor Email is connected yet.\n\n👉 Connect your Email (Resend, Brevo, or Gmail) or Google Calendar in "Connected Apps & Website", then click "Approve & Run Action" below.`;
+          extraExecutionNote = `⚠️ CALENDAR / EMAIL NOT CONNECTED YET.\nI prepared the showing details below, but no calendar invite was emailed because neither Google Calendar nor Gmail is connected yet.\n\n👉 Connect Gmail, Google Calendar, or Calendly in "Channels & Lead Intake" -> "Apps & Calendars", then click "Approve & Run Action" below.`;
           appendBotLog({
             employeeId: activeEmployee.id,
             category: 'CALENDAR_SYNC',
@@ -1639,9 +2039,10 @@ export function App() {
         }),
         actionBadge: data.actionSummary,
         proposedAction:
-          action.actionType !== 'NONE' &&
-          action.actionType !== 'DB_ADD_LEAD' &&
-          action.actionType !== 'DB_ADD_PROPERTY'
+          (action.actionType !== 'NONE' &&
+            action.actionType !== 'DB_ADD_LEAD' &&
+            action.actionType !== 'DB_ADD_PROPERTY') ||
+          Boolean(action.directLaunchUrl)
             ? (action as ProposedToolAction)
             : undefined,
       };
@@ -3619,7 +4020,11 @@ export function App() {
       setAdminPortalSubTab('licenses');
       setActiveTab('b2b_portal');
     } else {
-      setActiveTab('chat');
+      const nextPerms: ClientPermissions = {
+        ...DEFAULT_FULL_PERMISSIONS,
+        ...(session.permissions || {}),
+      };
+      setActiveTab(getFirstAllowedTab(nextPerms, false));
     }
   };
 
@@ -3634,6 +4039,7 @@ export function App() {
   if (showPublicLandingPage || !licenseSession) {
     return (
       <LandingPageView
+        portalSettings={portalSettings}
         onUnlockSuccess={handleUnlockSuccess}
         onEnquirySubmitted={(syncedLead) => {
           if (syncedLead && syncedLead.id) {
@@ -3667,481 +4073,423 @@ export function App() {
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-slate-100 text-slate-900 flex font-sans antialiased">
+    <div
+      className="h-screen w-screen overflow-hidden bg-[#FAF9F7] text-zinc-900 flex font-sans antialiased"
+      onClick={() => {
+        if (openLeadMenuId) setOpenLeadMenuId(null);
+      }}
+    >
       {/* ====================================================================
-          LEFT SIDEBAR: BOTS AT LEFT + CONNECTED APPS & GMAIL AT BOTTOM-LEFT
+          LEFT SIDEBAR: CALM OBSIDIAN NAVIGATION RAIL
           ==================================================================== */}
-      <aside className="w-72 bg-slate-950 text-slate-100 border-r border-slate-800 flex flex-col justify-between shrink-0 select-none">
-        {/* Top Brand + Sign Out */}
-        <div className="px-4 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
-              AE
+      <aside className="w-64 bg-[#111315] text-zinc-100 border-r border-zinc-800/80 flex flex-col justify-between shrink-0 select-none">
+        {/* Top Brand Lockup */}
+        <div className="px-5 py-4 border-b border-zinc-800/80 flex items-center gap-3">
+          <div className="w-8 h-8 rounded-lg bg-white text-zinc-950 flex items-center justify-center font-serif font-semibold text-sm shrink-0">
+            AE
+          </div>
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-white leading-tight truncate">
+              Atelier Estate
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-white leading-tight truncate">
-                Atelier Estate
-              </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                {licenseSession.agencyName}
-              </div>
+            <div className="text-[11px] text-zinc-400 truncate">
+              {licenseSession.agencyName}
             </div>
           </div>
-
-          <button
-            onClick={handleLockSystemNow}
-            title="Sign Out & Lock Dashboard"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/70 text-slate-300 hover:text-rose-300 border border-slate-800 text-[11px] font-medium transition-colors cursor-pointer shrink-0"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
-          </button>
         </div>
 
-        {/* Clean AI API Key Card */}
-        <div className="px-3 pt-3">
-          <button
-            onClick={() => setOnboardingModalOpen(true)}
-            className="w-full p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800/90 border border-slate-800 flex items-center justify-between text-left transition-colors group cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
-                <KeyRound className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-white truncate">
-                  AI API Key
-                </div>
-                <div className="text-[11px] text-slate-400 truncate">
-                  {hasCustomLlmKey
-                    ? `${activeProviderMeta.name} · ${llmSettings.model}`
-                    : 'Connect your AI provider'}
-                </div>
-              </div>
+        {/* Workspace Navigation & AI Workforce */}
+        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
+          <nav aria-label="Workspace Navigation" className="space-y-0.5">
+            <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
+              Workspace
             </div>
-            <span className="px-2 py-1 rounded-md bg-slate-800 text-slate-200 text-[10px] font-semibold shrink-0 group-hover:bg-amber-500 group-hover:text-slate-950 transition-colors">
-              {hasCustomLlmKey ? 'Edit' : 'Connect'}
-            </span>
-          </button>
-        </div>
-
-        {/* AI Employees List (Middle Scrollable — Full Add, Edit & Delete!) */}
-        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
-          <div>
-            <div className="px-2 pb-2 flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                AI Employees ({employees.length})
-              </span>
-              <button
-                onClick={openCreateBotModal}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] font-semibold transition-colors cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add Bot</span>
-              </button>
-            </div>
-            <div className="space-y-1">
-              {employees.map((emp) => {
-                const isSelected = selectedEmployeeId === emp.id;
-                const badgeClass =
-                  AVATAR_BADGE_COLORS[emp.id] || 'bg-slate-700 text-white';
-                return (
-                  <div
-                    key={emp.id}
-                    className={`group flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl transition-all ${
-                      isSelected
-                        ? 'bg-white text-slate-950 shadow-sm'
-                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedEmployeeId(emp.id);
-                        setActiveTab('chat');
-                      }}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-                          isSelected
-                            ? 'bg-slate-950 text-white'
-                            : badgeClass
-                        }`}
-                      >
-                        {emp.avatarInitials}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold truncate flex items-center gap-1.5">
-                          <span className="truncate">{emp.name}</span>
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                        </div>
-                        <div
-                          className={`text-[11px] truncate ${
-                            isSelected
-                              ? 'text-slate-600 font-medium'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          {emp.role}
-                        </div>
-                      </div>
-                    </button>
-
-                    {/* Edit & Delete AI Employee Buttons */}
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openEditBotModal(emp);
-                        }}
-                        title={`Edit ${emp.name} (Rename / Role / Instructions)`}
-                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/70'
-                            : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                        }`}
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      {employees.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteBot(emp.id);
-                          }}
-                          title={`Delete ${emp.name}`}
-                          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'text-slate-500 hover:text-rose-600 hover:bg-rose-50'
-                              : 'text-slate-500 hover:text-rose-400 hover:bg-slate-800'
-                          }`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Human Real Estate Agents Quick Access in Left Sidebar */}
-          <div className="pt-2 border-t border-slate-800/80">
-            <div className="px-2 pb-2 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              <span>Human Agents ({humanAgents.length})</span>
-              <button
-                onClick={() => setActiveTab('human_agents')}
-                className="text-amber-400 hover:underline font-semibold cursor-pointer"
-              >
-                Add / Edit
-              </button>
-            </div>
-            <div className="space-y-1">
-              {humanAgents.slice(0, 4).map((ha) => (
-                <div
-                  key={ha.id}
-                  className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-slate-900/60 hover:bg-slate-900 border border-slate-800/70 transition-colors"
+            {(
+              [
+                {
+                  id: 'chat' as MainTab,
+                  label: 'Assistant & Calls',
+                  icon: <MessageSquare className="w-4 h-4 shrink-0" />,
+                  allowed: clientPermissions.assistantAndCalls,
+                },
+                {
+                  id: 'lead_intake' as MainTab,
+                  label: 'Channels & Intake',
+                  icon: <Globe className="w-4 h-4 shrink-0" />,
+                  allowed: clientPermissions.channelsAndIntake,
+                },
+                {
+                  id: 'leads' as MainTab,
+                  label: 'Leads CRM',
+                  count: leads.length,
+                  icon: <Users className="w-4 h-4 shrink-0" />,
+                  allowed: clientPermissions.leadsCrm,
+                },
+                {
+                  id: 'properties' as MainTab,
+                  label: 'Properties',
+                  count: properties.length,
+                  icon: <Building2 className="w-4 h-4 shrink-0" />,
+                  allowed: clientPermissions.properties,
+                },
+                {
+                  id: 'voice_qualifier' as MainTab,
+                  label: 'AI Buyer Calls',
+                  icon: <PhoneCall className="w-4 h-4 shrink-0" />,
+                  allowed: clientPermissions.aiBuyerCalls,
+                },
+                {
+                  id: 'human_agents' as MainTab,
+                  label: 'Human Agents',
+                  count: humanAgents.length,
+                  icon: <UserCheck className="w-4 h-4 shrink-0" />,
+                  allowed: clientPermissions.humanAgents,
+                },
+                {
+                  id: 'performance' as MainTab,
+                  label: 'Performance',
+                  icon: <BarChart3 className="w-4 h-4 shrink-0" />,
+                  allowed: clientPermissions.performance,
+                },
+              ] as const
+            )
+              .filter((item) => isAdminSession || item.allowed)
+              .map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-white text-zinc-950'
+                      : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                  }`}
                 >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {'count' in item && typeof item.count === 'number' && (
+                    <span
+                      className={`font-mono text-[11px] tabular-nums ${
+                        active ? 'text-zinc-500' : 'text-zinc-500'
+                      }`}
+                    >
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* AI Employees Quick Selector */}
+          {(isAdminSession || clientPermissions.assistantAndCalls) && (
+            <div className="pt-4 border-t border-zinc-800/80">
+              <div className="px-2.5 pb-2 flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
+                  AI Workforce · {employees.length}
+                </span>
+                {(isAdminSession || clientPermissions.canManageAiEmployees) && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('human_agents')}
-                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                    onClick={openCreateBotModal}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.06] text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-300 flex items-center justify-center text-[11px] font-bold shrink-0">
-                      {ha.avatarInitials}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-100 truncate">
-                        {ha.name}
-                      </div>
-                      <div className="text-[10px] text-slate-400 truncate">
-                        {ha.email}
-                      </div>
-                    </div>
+                    <Plus className="w-3 h-3" />
+                    <span>Add</span>
                   </button>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('human_agents')}
-                      title={`Edit ${ha.name}`}
-                      className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                )}
+              </div>
+              <div className="space-y-0.5">
+                {employees.map((emp) => {
+                  const isSelected =
+                    selectedEmployeeId === emp.id && activeTab === 'chat';
+                  const badgeClass =
+                    AVATAR_BADGE_COLORS[emp.id] || 'bg-zinc-700 text-white';
+                  return (
+                    <div
+                      key={emp.id}
+                      className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg transition-colors ${
+                        isSelected
+                          ? 'bg-white/[0.1] text-white'
+                          : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
+                      }`}
                     >
-                      <Edit3 className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteHumanAgent(ha.id)}
-                      title={`Delete ${ha.name}`}
-                      className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedEmployeeId(emp.id);
+                          setActiveTab('chat');
+                        }}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div
+                          className={`w-6 h-6 rounded-md flex items-center justify-center text-[10px] font-semibold shrink-0 ${
+                            isSelected
+                              ? 'bg-white text-zinc-950'
+                              : badgeClass
+                          }`}
+                        >
+                          {emp.avatarInitials}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium truncate text-inherit">
+                            {emp.name}
+                          </div>
+                          <div
+                            className={`text-[10px] truncate ${
+                              isSelected ? 'text-zinc-300' : 'text-zinc-500'
+                            }`}
+                          >
+                            {emp.role}
+                          </div>
+                        </div>
+                      </button>
+
+                      {(isAdminSession || clientPermissions.canManageAiEmployees) && (
+                        <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditBotModal(emp);
+                            }}
+                            title={`Edit ${emp.name}`}
+                            className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          {employees.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteBot(emp.id);
+                              }}
+                              title={`Delete ${emp.name}`}
+                              className="p-1 rounded-md text-zinc-400 hover:text-rose-400 hover:bg-white/10 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Bottom-Left Footer: Developer Panel Shortcut (Admin only) */}
-        {licenseSession.role === 'ADMIN' && (
-          <div className="p-3 border-t border-slate-800 bg-slate-900/70">
+        {/* Bottom Sidebar Utility Footer */}
+        <div className="p-3 border-t border-zinc-800/80 space-y-1">
+          {(isAdminSession || clientPermissions.canConfigureAiKey) && (
+            <button
+              type="button"
+              onClick={() => setOnboardingModalOpen(true)}
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <KeyRound className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span className="truncate">
+                  {hasCustomLlmKey ? activeProviderMeta.name : 'AI Model & Key'}
+                </span>
+              </span>
+              <span className="text-[10px] text-zinc-500 shrink-0">
+                {hasCustomLlmKey ? 'Active' : 'Setup'}
+              </span>
+            </button>
+          )}
+
+          {licenseSession.role === 'ADMIN' && (
             <button
               type="button"
               onClick={() => setActiveTab('b2b_portal')}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 activeTab === 'b2b_portal'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-900 hover:bg-slate-800 text-slate-100 border border-slate-700/80'
+                  ? 'bg-white text-zinc-950'
+                  : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               <span className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4" />
-                <span>Developer Panel</span>
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Admin Panel</span>
               </span>
-              <span className="text-[10px] opacity-80">Admin</span>
+              <span className="text-[10px] font-mono opacity-60">Admin</span>
             </button>
-          </div>
-        )}
+          )}
+
+          <button
+            type="button"
+            onClick={handleLockSystemNow}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-zinc-400 hover:text-rose-300 hover:bg-white/[0.05] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Sign Out</span>
+          </button>
+        </div>
       </aside>
 
       {/* ====================================================================
-          CENTER WORKSPACE: TWO-ROW NON-OVERLAPPING TOP HEADER + VIEWS
+          CENTER WORKSPACE: SINGLE-ROW CONTEXTUAL HEADER + ACTIVE VIEWPORT
           ==================================================================== */}
-      <main className="flex-1 flex flex-col min-w-0 bg-white">
-        {/* Global Two-Row Top Header — Zero Overlapping Buttons */}
-        <header className="border-b border-slate-200 bg-white shrink-0">
-          {/* Row 1: Active AI Employee Identity (with Edit & Delete Bot) + Live Call / Bot Logs / BYOK */}
-          <div className="px-6 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100">
+      <main className="flex-1 flex flex-col min-w-0 bg-[#FAF9F7]">
+        <header className="h-14 px-6 border-b border-zinc-200/80 bg-white flex items-center justify-between gap-6 shrink-0">
+          {/* Left: Clean Contextual Breadcrumb / Active Employee */}
+          {activeTab === 'chat' ? (
             <div className="flex items-center gap-3 min-w-0">
               <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm shrink-0 ${
+                className={`w-8 h-8 rounded-lg flex items-center justify-center font-semibold text-[11px] shrink-0 ${
                   AVATAR_BADGE_COLORS[activeEmployee.id] ||
-                  'bg-slate-900 text-white'
+                  'bg-zinc-950 text-white'
                 }`}
               >
                 {activeEmployee.avatarInitials}
               </div>
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-sm font-bold text-slate-900 truncate">
+                <div className="flex items-center gap-2">
+                  <h1 className="text-sm font-semibold text-zinc-950 truncate">
                     {activeEmployee.name}
                   </h1>
-                  <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                  <span className="text-xs text-zinc-300" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="text-xs text-zinc-500 truncate">
                     {activeEmployee.role}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => openEditBotModal(activeEmployee)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 hover:border-slate-300 bg-white text-slate-700 hover:text-slate-900 text-[11px] font-medium transition-colors cursor-pointer"
-                    title="Rename or Edit this AI Employee"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                    <span>Edit Bot</span>
-                  </button>
-                  {employees.length > 1 && (
+                  {(isAdminSession || clientPermissions.canManageAiEmployees) && (
                     <button
                       type="button"
-                      onClick={() => handleDeleteBot(activeEmployee.id)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-600 text-[11px] font-medium transition-colors cursor-pointer"
-                      title="Delete this AI Employee"
+                      onClick={() => openEditBotModal(activeEmployee)}
+                      className="p-1 rounded-md text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+                      title="Edit AI Employee Settings"
                     >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Delete</span>
+                      <Edit3 className="w-3 h-3" />
                     </button>
                   )}
                 </div>
-                <p className="text-xs text-slate-500 truncate mt-0.5">
+                <p className="text-[11px] text-zinc-500 truncate">
                   {activeEmployee.specialty}
                 </p>
               </div>
             </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs min-w-0">
+              <span className="text-zinc-400 whitespace-nowrap">
+                Atelier Estate
+              </span>
+              <span className="text-zinc-300" aria-hidden="true">
+                /
+              </span>
+              <h1 className="text-sm font-semibold text-zinc-950 truncate">
+                {activeTab === 'lead_intake'
+                  ? 'Channels & Autopilot'
+                  : activeTab === 'leads'
+                  ? 'Leads & Clients CRM'
+                  : activeTab === 'properties'
+                  ? 'Properties Portfolio'
+                  : activeTab === 'voice_qualifier'
+                  ? 'AI Buyer Calls'
+                  : activeTab === 'human_agents'
+                  ? 'Human Agents'
+                  : activeTab === 'performance'
+                  ? 'Performance Analytics'
+                  : 'Admin Control Center'}
+              </h1>
+            </div>
+          )}
 
-            {/* Right Actions: Live Call + Bot Logs + BYOK Keys */}
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!isCallActive ? (
+          {/* Right: Max 2 Harmonious Global Controls */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            {activeTab === 'chat' &&
+              (!isCallActive ? (
                 <button
+                  type="button"
                   onClick={startLiveVoiceCall}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 text-emerald-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <PhoneCall className="w-3.5 h-3.5" />
+                  <PhoneCall className="w-3.5 h-3.5 text-emerald-700" />
                   <span>Live Call</span>
                 </button>
               ) : (
                 <button
+                  type="button"
                   onClick={endLiveVoiceCall}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <PhoneOff className="w-3.5 h-3.5" />
                   <span>End Call</span>
                 </button>
-              )}
+              ))}
 
-              {/* Bot Activity Logs Dropdown + Side Screen Switcher */}
-              <div className="relative flex items-center">
+            {activeTab === 'properties' &&
+              (isAdminSession || clientPermissions.canEditProperties) && (
                 <button
-                  onClick={() => setLogsDropdownOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-l-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold border-r border-slate-700 transition-colors cursor-pointer"
-                  title="Open Bot Activity Logs"
+                  type="button"
+                  onClick={openAddPropertyModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Bot Logs</span>
-                  <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono">
-                    {botLogs.length}
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                </button>
-                <button
-                  onClick={() => setLogsSidePanelOpen((prev) => !prev)}
-                  className={`inline-flex items-center px-2.5 py-1.5 rounded-r-xl text-xs font-semibold transition-colors cursor-pointer ${
-                    logsSidePanelOpen
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-900 hover:bg-slate-800 text-slate-300'
-                  }`}
-                  title={
-                    logsSidePanelOpen
-                      ? 'Hide Side Bot Logs Panel'
-                      : 'Dock Bot Logs to Right Side'
-                  }
-                >
-                  {logsSidePanelOpen ? (
-                    <PanelRightClose className="w-3.5 h-3.5" />
-                  ) : (
-                    <PanelRightOpen className="w-3.5 h-3.5" />
-                  )}
-                </button>
-
-                {logsDropdownOpen && (
-                  <BotLogsDropdownPopover
-                    logs={botLogs}
-                    employees={employees}
-                    sidePanelOpen={logsSidePanelOpen}
-                    onToggleSidePanel={() =>
-                      setLogsSidePanelOpen((prev) => !prev)
-                    }
-                    onClearLogs={() => setBotLogs([])}
-                    onCloseDropdown={() => setLogsDropdownOpen(false)}
-                  />
-                )}
-              </div>
-
-              <button
-                onClick={() => setOnboardingModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-                <span>AI API Key</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Row 2: Workspace Navigation Bar — Clean, Wrapping, Never Overlaps */}
-          <div className="px-6 py-2 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                onClick={() => setActiveTab('chat')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'chat'
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>Chat & Calls</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('properties')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'properties'
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5" />
-                <span>Properties ({properties.length})</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('leads')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'leads'
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>Leads & Inbounds ({leads.length})</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('human_agents')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'human_agents'
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
-                }`}
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Human Agents ({humanAgents.length})</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('performance')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeTab === 'performance'
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
-                }`}
-              >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>Performance</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('lead_intake')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeTab === 'lead_intake'
-                    ? 'bg-slate-900 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 border border-slate-200/80 hover:text-slate-900'
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                <span>Channels &amp; Lead Intake</span>
-              </button>
-              {licenseSession.role === 'ADMIN' && (
-                <button
-                  onClick={() => setActiveTab('b2b_portal')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
-                    activeTab === 'b2b_portal'
-                      ? 'bg-amber-500 text-slate-950 shadow-2xs'
-                      : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Developer Panel</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Listing</span>
                 </button>
               )}
-            </div>
+
+            {activeTab === 'leads' &&
+              (isAdminSession || clientPermissions.canEditLeads) && (
+                <button
+                  type="button"
+                  onClick={openAddLeadModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Add Lead</span>
+                </button>
+              )}
+
+            <button
+              type="button"
+              onClick={() => setLogsSidePanelOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                logsSidePanelOpen
+                  ? 'bg-zinc-950 text-white border-zinc-950'
+                  : 'border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700'
+              }`}
+              title="Toggle Live Activity Logs Drawer"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              <span>Activity</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  logsSidePanelOpen ? 'text-zinc-300' : 'text-zinc-400'
+                }`}
+              >
+                {botLogs.length}
+              </span>
+            </button>
           </div>
         </header>
 
         {/* VIEW 1: AI EMPLOYEE CHAT & LIVE VOICE RECEPTIONIST */}
         {activeTab === 'chat' && (
-          <div className="flex-1 flex flex-col min-h-0 bg-slate-50/50">
+          <div className="flex-1 flex flex-col min-h-0 bg-[#FAF9F7]">
             {/* LIVE VOICE CALL RECEPTIONIST PANEL (Active when attending a call) */}
             {isCallActive && (
-              <div className="bg-slate-900 text-white px-6 py-4 border-b border-slate-800 shrink-0">
+              <div className="bg-[#111315] text-white px-6 py-4 border-b border-zinc-800 shrink-0">
                 <div className="max-w-4xl mx-auto space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
                       <div>
-                        <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                        <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
                           Live Inbound Phone Call Active · {activeEmployee.name}{' '}
                           Attending
                         </div>
-                        <div className="text-xs text-slate-300">
-                          Speak into your microphone or type what the caller says below. Caller details are automatically saved into Leads & Clients DB.
+                        <div className="text-xs text-zinc-400">
+                          Speak into your microphone or type what the caller says below. Caller details are automatically saved into Leads &amp; Clients DB.
                         </div>
                       </div>
                     </div>
@@ -4149,10 +4497,10 @@ export function App() {
                     <div className="flex items-center gap-2">
                       <button
                         onClick={toggleMicrophoneRecognition}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                           isListeningMic
                             ? 'bg-rose-500 text-white'
-                            : 'bg-white/10 hover:bg-white/20 text-white'
+                            : 'bg-white/10 hover:bg-white/15 text-white'
                         }`}
                       >
                         {isListeningMic ? (
@@ -4166,47 +4514,46 @@ export function App() {
                         )}
                       </button>
                       {isAiSpeaking && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs">
-                          <Volume2 className="w-3.5 h-3.5 animate-pulse" /> AI
-                          Speaking...
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-xs">
+                          <Volume2 className="w-3.5 h-3.5" /> AI Speaking...
                         </span>
                       )}
                     </div>
                   </div>
 
                   {/* Live Extracted Lead Card */}
-                  <div className="grid grid-cols-4 gap-2 bg-white/5 rounded-xl p-2.5 text-xs border border-white/10">
+                  <div className="grid grid-cols-4 gap-3 bg-white/[0.04] rounded-xl p-3 text-xs border border-white/10">
                     <div>
-                      <span className="text-slate-400 block text-[10px]">
+                      <span className="text-zinc-400 block text-[10px]">
                         Caller Name
                       </span>
-                      <span className="font-semibold text-white">
+                      <span className="font-medium text-white">
                         {callerDraft.callerName || 'Listening...'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px]">
+                      <span className="text-zinc-400 block text-[10px]">
                         Phone / Email
                       </span>
-                      <span className="font-semibold text-white">
+                      <span className="font-medium text-white">
                         {callerDraft.callerPhone ||
                           callerDraft.callerEmail ||
                           'Listening...'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px]">
+                      <span className="text-zinc-400 block text-[10px]">
                         Budget
                       </span>
-                      <span className="font-semibold text-emerald-400">
+                      <span className="font-medium text-emerald-400 font-mono tabular-nums">
                         {callerDraft.budget || 'Listening...'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px]">
+                      <span className="text-zinc-400 block text-[10px]">
                         Property Interest
                       </span>
-                      <span className="font-semibold text-white truncate block">
+                      <span className="font-medium text-white truncate block">
                         {callerDraft.propertyInterest || 'Listening...'}
                       </span>
                     </div>
@@ -4219,7 +4566,7 @@ export function App() {
                         key={line.id}
                         className={`text-xs px-3 py-1.5 rounded-lg ${
                           line.speaker === 'AI Receptionist'
-                            ? 'bg-emerald-950/80 text-emerald-200 border border-emerald-800/60'
+                            ? 'bg-emerald-950/70 text-emerald-200 border border-emerald-800/50'
                             : 'bg-white/10 text-white'
                         }`}
                       >
@@ -4244,11 +4591,11 @@ export function App() {
                       value={voiceInputText}
                       onChange={(e) => setVoiceInputText(e.target.value)}
                       placeholder='Type what the caller says on the phone (e.g., "Hi, I am David Chen, my budget is $9.5M and I want to tour The Mercer Penthouse tomorrow")...'
-                      className="flex-1 px-3.5 py-2 rounded-lg bg-white/10 border border-white/15 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-400"
+                      className="flex-1 px-3.5 py-2 rounded-lg bg-white/10 border border-white/15 text-xs text-white placeholder:text-zinc-400 focus:outline-none focus:border-emerald-400"
                     />
                     <button
                       type="submit"
-                      className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold text-xs transition-colors"
+                      className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
                     >
                       Send Caller Audio
                     </button>
@@ -4266,7 +4613,7 @@ export function App() {
                     <button
                       key={idx}
                       onClick={() => handleSendChat(prompt)}
-                      className="text-xs px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 shadow-2xs transition-colors"
+                      className="text-xs px-3 py-1.5 rounded-lg bg-white hover:border-zinc-300 text-zinc-700 border border-zinc-200/80 transition-colors cursor-pointer"
                     >
                       {prompt}
                     </button>
@@ -4277,7 +4624,7 @@ export function App() {
                         'Add a new lead named Michael Vance (michael@vancecapital.com, +1-310-555-0144) with a $9.5M budget interested in The Mercer Penthouse.'
                       )
                     }
-                    className="text-xs px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-medium transition-colors"
+                    className="text-xs px-3 py-1.5 rounded-lg bg-emerald-50/70 hover:bg-emerald-100/80 text-emerald-800 border border-emerald-200 font-medium transition-colors cursor-pointer"
                   >
                     + Add Lead via Chat
                   </button>
@@ -4291,32 +4638,55 @@ export function App() {
                     }`}
                   >
                     <div
-                      className={`max-w-2xl rounded-2xl px-4 py-3.5 text-sm leading-relaxed shadow-2xs ${
+                      className={`max-w-2xl rounded-2xl px-4 py-3.5 text-sm leading-relaxed ${
                         msg.sender === 'user'
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white text-slate-900 border border-slate-200'
+                          ? 'bg-zinc-950 text-white'
+                          : 'bg-white text-zinc-900 border border-zinc-200/80'
                       }`}
                     >
                       {msg.actionBadge && (
-                        <div className="mb-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold border border-slate-200">
+                        <div className="mb-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-500">
                           <Sparkles className="w-3 h-3 text-amber-500" />
-                          {msg.actionBadge}
+                          <span>{msg.actionBadge}</span>
                         </div>
                       )}
 
-                      <div className="whitespace-pre-line">{msg.text}</div>
+                      <div className="whitespace-pre-line">
+                        {renderRichMessageText(msg.text, msg.sender === 'user')}
+                      </div>
+
+                      {msg.proposedAction?.directLaunchUrl &&
+                        msg.proposedAction.actionType === 'NONE' && (
+                          <div className="mt-3">
+                            <a
+                              href={msg.proposedAction.directLaunchUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>
+                                {msg.proposedAction.directLaunchUrl.includes(
+                                  'connect.nango.dev'
+                                )
+                                  ? 'Authorize App via Nango'
+                                  : 'Open Authorization Link'}
+                              </span>
+                            </a>
+                          </div>
+                        )}
 
                       {/* Proposed Real Tool Action Card */}
                       {msg.proposedAction &&
                         msg.proposedAction.actionType !== 'NONE' && (
-                          <div className="mt-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 space-y-2">
+                          <div className="mt-3 p-3.5 rounded-xl bg-[#FAF9F7] border border-zinc-200/80 text-zinc-800 space-y-2">
                             <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-slate-900">
+                              <span className="text-xs font-semibold text-zinc-950">
                                 Ready to Execute:{' '}
                                 {msg.proposedAction.actionType}
                               </span>
                               {msg.proposedAction.executed && (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
                                   <CheckCircle2 className="w-3.5 h-3.5" />
                                   Executed
                                 </span>
@@ -4324,7 +4694,7 @@ export function App() {
                             </div>
 
                             {msg.proposedAction.recipientEmail && (
-                              <div className="text-xs text-slate-600">
+                              <div className="text-xs text-zinc-600">
                                 <strong>To:</strong>{' '}
                                 {msg.proposedAction.recipientEmail} ·{' '}
                                 <strong>Subject:</strong>{' '}
@@ -4333,7 +4703,7 @@ export function App() {
                             )}
 
                             {msg.proposedAction.eventSummary && (
-                              <div className="text-xs text-slate-600">
+                              <div className="text-xs text-zinc-600">
                                 <strong>Event:</strong>{' '}
                                 {msg.proposedAction.eventSummary} ·{' '}
                                 <strong>Attendee:</strong>{' '}
@@ -4342,7 +4712,7 @@ export function App() {
                             )}
 
                             {msg.proposedAction.mapsQuery && (
-                              <div className="text-xs text-slate-600">
+                              <div className="text-xs text-zinc-600">
                                 <strong>Maps Query:</strong>{' '}
                                 {msg.proposedAction.mapsQuery} (
                                 {msg.proposedAction.mapsLocation})
@@ -4350,7 +4720,7 @@ export function App() {
                             )}
 
                             {msg.proposedAction.smsOrPostBody && (
-                              <div className="text-xs text-slate-600">
+                              <div className="text-xs text-zinc-600">
                                 <strong>
                                   Channel ({msg.proposedAction.targetChannel}):
                                 </strong>{' '}
@@ -4359,7 +4729,7 @@ export function App() {
                             )}
 
                             {msg.proposedAction.executionResult && (
-                              <div className="p-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700 whitespace-pre-line">
+                              <div className="p-2.5 rounded-lg bg-white border border-zinc-200/80 text-xs text-zinc-700 whitespace-pre-line">
                                 {msg.proposedAction.executionResult}
                               </div>
                             )}
@@ -4370,14 +4740,19 @@ export function App() {
                                   href={msg.proposedAction.directLaunchUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shadow-2xs"
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium transition-colors"
                                 >
                                   <ExternalLink className="w-3.5 h-3.5" />
                                   <span>
-                                    1-Click Open & Send in{' '}
-                                    {msg.proposedAction.targetChannel
-                                      ? msg.proposedAction.targetChannel.toUpperCase()
-                                      : 'App'}
+                                    {msg.proposedAction.directLaunchUrl.includes(
+                                      'connect.nango.dev'
+                                    )
+                                      ? 'Authorize App via Nango'
+                                      : `Open & Send in ${
+                                          msg.proposedAction.targetChannel
+                                            ? msg.proposedAction.targetChannel.toUpperCase()
+                                            : 'App'
+                                        }`}
                                   </span>
                                 </a>
                               )}
@@ -4390,17 +4765,17 @@ export function App() {
                                       msg.proposedAction!
                                     )
                                   }
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-medium transition-colors cursor-pointer"
                                 >
                                   <Check className="w-3.5 h-3.5" />
-                                  Approve & Run Action
+                                  Approve &amp; Run Action
                                 </button>
                               )}
                             </div>
                           </div>
                         )}
 
-                      <div className="text-[10px] mt-1.5 text-slate-400">
+                      <div className="text-[10px] mt-1.5 text-zinc-400">
                         {msg.timestamp}
                       </div>
                     </div>
@@ -4409,7 +4784,7 @@ export function App() {
 
                 {isSendingChat && (
                   <div className="flex justify-start">
-                    <div className="rounded-2xl px-4 py-3 bg-white border border-slate-200 text-slate-600 text-xs flex items-center gap-2 shadow-2xs">
+                    <div className="rounded-2xl px-4 py-3 bg-white border border-zinc-200/80 text-zinc-600 text-xs flex items-center gap-2">
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       {activeEmployee.name} is working via{' '}
                       {activeProviderMeta.name}...
@@ -4421,7 +4796,7 @@ export function App() {
             </div>
 
             {/* Bottom Chat Input Box */}
-            <div className="p-4 border-t border-slate-200 bg-white">
+            <div className="p-4 border-t border-zinc-200/80 bg-white">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -4434,15 +4809,15 @@ export function App() {
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder={`Instruct ${activeEmployee.name} (${activeEmployee.role}) — send emails, schedule tours, or update properties & leads...`}
-                  className="flex-1 px-4 py-3 rounded-xl border border-slate-300 bg-slate-50/50 text-sm focus:bg-white focus:outline-none focus:border-slate-900 transition-colors"
+                  className="flex-1 px-4 py-2.5 rounded-xl border border-zinc-200 bg-[#FAF9F7] text-sm text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
                 />
                 <button
                   type="submit"
                   disabled={isSendingChat || !chatInput.trim()}
-                  className="px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-40"
+                  className="px-5 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors disabled:opacity-40 cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
-                  Send
+                  <span>Send</span>
                 </button>
               </form>
             </div>
@@ -4450,74 +4825,79 @@ export function App() {
         )}
 
         {/* ====================================================================
-            VIEW 2: PROPERTIES DATABASE (FULL ADD / EDIT / DELETE CRUD)
+            VIEW 2: PROPERTIES DATABASE (ARCHITECTURAL GALLERY)
             ==================================================================== */}
         {activeTab === 'properties' && (
-          <div className="flex-1 flex flex-col min-h-0 bg-slate-50/50">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-white shrink-0">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Properties Database ({properties.length} Listings)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Your AI Employees reference this live inventory when answering phone calls, WhatsApp messages, and emails.
-                </p>
-              </div>
-              <button
-                onClick={openAddPropertyModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
-              >
-                <Plus className="w-4 h-4" />
-                Add Property Listing
-              </button>
-            </div>
+          <div className="flex-1 flex flex-col min-h-0 bg-[#FAF9F7]">
+            <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-6">
+              <div className="max-w-6xl mx-auto space-y-6">
+                <div className="border-b border-zinc-200/80 pb-4 flex flex-wrap items-end justify-between gap-4">
+                  <div>
+                    <h2 className="font-serif text-2xl font-medium tracking-tight text-zinc-950">
+                      Active Portfolio ({properties.length})
+                    </h2>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Live inventory referenced by your AI Workforce across chat, calls, WhatsApp, Instagram, Facebook, and Gmail.
+                    </p>
+                  </div>
+                </div>
 
-            <div className="flex-1 overflow-y-auto p-6">
-              <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-4">
-                {properties.map((prop) => (
-                  <div
-                    key={prop.id}
-                    className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-2xs flex flex-col justify-between"
-                  >
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {properties.map((prop) => (
+                    <div
+                      key={prop.id}
+                      className="group border border-zinc-200/80 rounded-xl overflow-hidden bg-white hover:border-zinc-300 transition-colors flex flex-col justify-between"
+                    >
                     <div>
                       {prop.image && (
-                        <div className="h-48 w-full bg-slate-100 relative overflow-hidden">
+                        <div className="aspect-[16/10] w-full bg-zinc-100 relative overflow-hidden">
                           <img
                             src={prop.image}
                             alt={prop.title}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-cover group-hover:scale-103 transition duration-500"
                           />
-                          <span className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-slate-900/85 text-white text-[11px] font-semibold">
-                            {prop.status}
-                          </span>
-                          <span className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-white/95 text-slate-900 text-xs font-bold shadow-xs">
+                        </div>
+                      )}
+                      <div className="p-5 space-y-3">
+                        <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+                          <span>{prop.status}</span>
+                          <span className="font-semibold text-zinc-950 tabular-nums">
                             {prop.priceFormatted}
                           </span>
                         </div>
-                      )}
-                      <div className="p-4">
-                        <h3 className="text-base font-bold text-slate-900">
-                          {prop.title}
-                        </h3>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {prop.address} · {prop.neighborhood}
-                        </p>
+                        <div>
+                          <h3 className="font-serif text-xl font-semibold text-zinc-950 leading-snug">
+                            {prop.title}
+                          </h3>
+                          <p className="text-xs text-zinc-500 mt-0.5">
+                            {prop.address} · {prop.neighborhood}
+                          </p>
+                        </div>
 
-                        <div className="mt-3 flex items-center gap-4 text-xs text-slate-700">
-                          <span>
-                            <strong>{prop.beds}</strong> Beds
-                          </span>
-                          <span>
-                            <strong>{prop.baths}</strong> Baths
-                          </span>
-                          <span>
-                            <strong>{prop.sqft}</strong> Sq Ft
-                          </span>
+                        <div className="pt-3 border-t border-zinc-100 grid grid-cols-3 divide-x divide-zinc-200 text-xs text-zinc-700 tabular-nums">
+                          <div>
+                            <span className="font-semibold text-zinc-950">
+                              {prop.beds}
+                            </span>{' '}
+                            <span className="text-zinc-500">Beds</span>
+                          </div>
+                          <div className="pl-3">
+                            <span className="font-semibold text-zinc-950">
+                              {prop.baths}
+                            </span>{' '}
+                            <span className="text-zinc-500">Baths</span>
+                          </div>
+                          <div className="pl-3">
+                            <span className="font-semibold text-zinc-950">
+                              {prop.sqft}
+                            </span>{' '}
+                            <span className="text-zinc-500">Sq Ft</span>
+                          </div>
                         </div>
                       </div>
                     </div>
 
-                    <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
+                    <div className="px-5 py-3 bg-[#FAF9F7] border-t border-zinc-100 flex items-center justify-between">
                       <button
                         onClick={() => {
                           setSelectedEmployeeId('julian');
@@ -4526,30 +4906,33 @@ export function App() {
                             `Write a high-converting Instagram & email campaign for our listing "${prop.title}" at ${prop.address} (${prop.priceFormatted}).`
                           );
                         }}
-                        className="text-xs font-semibold text-slate-700 hover:text-slate-900"
+                        className="text-xs font-medium text-zinc-700 hover:text-zinc-950 cursor-pointer"
                       >
                         Ask AI to Promote →
                       </button>
 
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => openEditPropertyModal(prop)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
-                          title="Edit Property"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteProperty(prop.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                          title="Delete Property"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      {(isAdminSession || clientPermissions.canEditProperties) && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => openEditPropertyModal(prop)}
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-200/60 transition-colors cursor-pointer"
+                            title="Edit Property"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteProperty(prop.id)}
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Delete Property"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -4559,63 +4942,49 @@ export function App() {
             VIEW 3: LEADS & CLIENTS CRM DATABASE (DASHBOARD TAB + CRM TABLE)
             ==================================================================== */}
         {activeTab === 'leads' && (
-          <div className="flex-1 flex flex-col min-h-0 bg-slate-50/50">
-            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 bg-white shrink-0">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Leads & Clients Database ({leads.length} Clients)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Visualize AI qualification scores & status trends over time or manage client CRM records.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3">
-                {/* Sub-Tab Switcher inside Leads & Clients DB: Dashboard vs Funnel vs CRM Table */}
-                <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
-                  <button
-                    onClick={() => setLeadsSubTab('dashboard')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                      leadsSubTab === 'dashboard'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <LayoutDashboard className="w-3.5 h-3.5" />
-                    Dashboard
-                  </button>
-                  <button
-                    onClick={() => setLeadsSubTab('funnel')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                      leadsSubTab === 'funnel'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Filter className="w-3.5 h-3.5" />
-                    Funnel ({leads.length})
-                  </button>
-                  <button
-                    onClick={() => setLeadsSubTab('table')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                      leadsSubTab === 'table'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Table2 className="w-3.5 h-3.5" />
-                    CRM Table ({leads.length})
-                  </button>
-                </div>
-
+          <div className="flex-1 flex flex-col min-h-0 bg-[#FAF9F7]">
+            <div className="px-6 sm:px-8 border-b border-zinc-200/80 flex items-center justify-between gap-4 bg-white shrink-0">
+              <div className="flex items-center gap-6 -mb-px">
                 <button
-                  onClick={openAddLeadModal}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
+                  type="button"
+                  onClick={() => setLeadsSubTab('funnel')}
+                  className={`inline-flex items-center gap-1.5 py-3 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    leadsSubTab === 'funnel'
+                      ? 'border-zinc-950 text-zinc-950'
+                      : 'border-transparent text-zinc-500 hover:text-zinc-950'
+                  }`}
                 >
-                  <UserPlus className="w-4 h-4" />
-                  Add Lead / Client
+                  <Filter className="w-3.5 h-3.5" />
+                  <span>Pipeline Funnel ({leads.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeadsSubTab('table')}
+                  className={`inline-flex items-center gap-1.5 py-3 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    leadsSubTab === 'table'
+                      ? 'border-zinc-950 text-zinc-950'
+                      : 'border-transparent text-zinc-500 hover:text-zinc-950'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  <span>CRM Directory</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeadsSubTab('dashboard')}
+                  className={`inline-flex items-center gap-1.5 py-3 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    leadsSubTab === 'dashboard'
+                      ? 'border-zinc-950 text-zinc-950'
+                      : 'border-transparent text-zinc-500 hover:text-zinc-950'
+                  }`}
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  <span>Insights &amp; Reminders</span>
                 </button>
               </div>
+              <span className="hidden sm:inline text-[11px] text-zinc-400 tabular-nums">
+                {leads.length} total records
+              </span>
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
@@ -4637,6 +5006,9 @@ export function App() {
                   onSelectStatusFilter={(status) => setLeadStatusFilter(status)}
                   onAnalyzeLeadWithAi={handleAnalyzeLeadWithAi}
                   onUpdateLeadStatus={(leadId, newStatus) => {
+                    if (!isAdminSession && !clientPermissions.canEditLeads) {
+                      return;
+                    }
                     const targetLead = leads.find((l) => l.id === leadId);
                     setLeads((prev) =>
                       prev.map((l) =>
@@ -4663,16 +5035,16 @@ export function App() {
                 />
               )}
 
-              <div className="max-w-6xl mx-auto bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+              <div className="max-w-6xl mx-auto bg-white border border-zinc-200/80 rounded-xl overflow-hidden">
                 {/* Table Header & Status Filter Bar */}
-                <div className="p-4 border-b border-slate-200 bg-slate-50/70 space-y-3">
+                <div className="p-4 border-b border-zinc-200/80 bg-[#FAF9F7] space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <Filter className="w-3.5 h-3.5 text-slate-500" />
-                      <span className="text-xs font-bold text-slate-800">
-                        Client & Lead Records
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-xs font-semibold text-zinc-950">
+                        Client &amp; Lead Records
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-700 text-[11px] font-mono font-semibold">
+                      <span className="text-xs font-mono text-zinc-500 tabular-nums">
+                        ·{' '}
                         {
                           leads.filter((lead) => {
                             const matchesStatus =
@@ -4695,13 +5067,13 @@ export function App() {
                     {/* Search + Status Select Dropdown */}
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           type="text"
                           value={leadSearchQuery}
                           onChange={(e) => setLeadSearchQuery(e.target.value)}
                           placeholder="Search name, email, listing..."
-                          className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 w-52"
+                          className="pl-8 pr-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 w-52"
                         />
                       </div>
 
@@ -4713,7 +5085,7 @@ export function App() {
                             e.target.value as 'ALL' | ClientLead['status']
                           )
                         }
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:border-slate-900"
+                        className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 focus:outline-none focus:border-zinc-900"
                       >
                         <option value="ALL">
                           All Statuses ({leads.length})
@@ -4776,51 +5148,53 @@ export function App() {
                             setLeadStatusFilter('ALL');
                             setLeadSearchQuery('');
                           }}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-200/80 hover:bg-slate-300 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-lg bg-zinc-200/70 hover:bg-zinc-300/80 text-zinc-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Clear Filters
                         </button>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={handleExportLeadsToCsv}
-                        disabled={filteredCrmLeads.length === 0}
-                        title={
-                          filteredCrmLeads.length === 0
-                            ? 'No filtered leads available to export'
-                            : `Export ${filteredCrmLeads.length} filtered lead record(s) to CSV`
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {csvExportNotice ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            <span className="text-emerald-700">
-                              {csvExportNotice}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <Download className="w-3.5 h-3.5 text-slate-600" />
-                            <span>Export to CSV</span>
-                          </>
-                        )}
-                      </button>
+                      {(isAdminSession || clientPermissions.canExportData) && (
+                        <button
+                          type="button"
+                          onClick={handleExportLeadsToCsv}
+                          disabled={filteredCrmLeads.length === 0}
+                          title={
+                            filteredCrmLeads.length === 0
+                              ? 'No filtered leads available to export'
+                              : `Export ${filteredCrmLeads.length} filtered lead record(s) to CSV`
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 disabled:opacity-45 disabled:cursor-not-allowed text-zinc-800 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {csvExportNotice ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              <span className="text-emerald-700">
+                                {csvExportNotice}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Download className="w-3.5 h-3.5 text-zinc-500" />
+                              <span>Export CSV</span>
+                            </>
+                          )}
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {/* Quick Segment Filter Buttons */}
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Quiet Segment Filter Strip */}
+                  <div className="flex flex-wrap items-center gap-1 pt-1">
                     {(
                       [
-                        { label: 'All Segments', value: 'ALL' },
-                        { label: 'Inbound / Unqualified', value: 'Unqualified' },
+                        { label: 'All', value: 'ALL' },
+                        { label: 'Inbound', value: 'Unqualified' },
                         { label: 'AI Qualified', value: 'AI Qualified' },
                         { label: 'Follow-Up Sent', value: 'Follow-Up Sent' },
                         { label: 'Tour Scheduled', value: 'Tour Scheduled' },
                         { label: 'Offer Submitted', value: 'Offer Submitted' },
-                        { label: 'Closed Property', value: 'Closed Property' },
+                        { label: 'Closed', value: 'Closed Property' },
                       ] as const
                     ).map((seg) => {
                       const count =
@@ -4832,18 +5206,16 @@ export function App() {
                         <button
                           key={seg.value}
                           onClick={() => setLeadStatusFilter(seg.value)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
                             isActive
-                              ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                              ? 'bg-zinc-950 text-white'
+                              : 'text-zinc-600 hover:bg-zinc-200/60 hover:text-zinc-950'
                           }`}
                         >
                           <span>{seg.label}</span>
                           <span
-                            className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
-                              isActive
-                                ? 'bg-white/20 text-white'
-                                : 'bg-slate-100 text-slate-600'
+                            className={`font-mono text-[11px] ${
+                              isActive ? 'text-zinc-300' : 'text-zinc-400'
                             }`}
                           >
                             {count}
@@ -4856,7 +5228,7 @@ export function App() {
 
                 {/* Brief Bulk Action Confirmation Banner */}
                 {bulkActionNotice && (
-                  <div className="px-4 py-2.5 border-b border-emerald-200 bg-emerald-50/80 flex items-center justify-between gap-3 text-xs text-emerald-900">
+                  <div className="px-4 py-2.5 border-b border-emerald-200 bg-emerald-50/70 flex items-center justify-between gap-3 text-xs text-emerald-900">
                     <div className="inline-flex items-center gap-2 font-medium">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                       <span>{bulkActionNotice}</span>
@@ -4864,22 +5236,23 @@ export function App() {
                     <button
                       type="button"
                       onClick={() => setBulkActionNotice(null)}
-                      className="text-emerald-700 hover:text-emerald-950 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                      className="text-emerald-700 hover:text-emerald-950 text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Dismiss
                     </button>
                   </div>
                 )}
 
-                {/* Bulk Actions Toolbar — Appears Above CRM Table When 1+ Rows Are Selected */}
-                {validSelectedLeadIds.length > 0 && (
-                  <div className="px-4 py-3 border-b border-indigo-200 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-3">
+                {/* Bulk Actions Toolbar — Sleek Obsidian */}
+                {(isAdminSession || clientPermissions.canEditLeads) &&
+                  validSelectedLeadIds.length > 0 && (
+                  <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-950 text-white flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-3 text-xs">
-                      <span className="font-semibold font-mono tabular-nums whitespace-nowrap">
+                      <span className="font-medium font-mono tabular-nums whitespace-nowrap">
                         {validSelectedLeadIds.length} lead
                         {validSelectedLeadIds.length === 1 ? '' : 's'} selected
                       </span>
-                      <span className="text-indigo-400" aria-hidden="true">
+                      <span className="text-zinc-600" aria-hidden="true">
                         ·
                       </span>
                       {filteredCrmLeads.length > filteredSelectedCount && (
@@ -4887,11 +5260,11 @@ export function App() {
                           <button
                             type="button"
                             onClick={handleToggleSelectAllFilteredLeads}
-                            className="text-indigo-200 hover:text-white underline underline-offset-2 font-medium cursor-pointer whitespace-nowrap shrink-0"
+                            className="text-zinc-300 hover:text-white underline underline-offset-2 font-medium cursor-pointer whitespace-nowrap shrink-0"
                           >
                             Select all {filteredCrmLeads.length} shown
                           </button>
-                          <span className="text-indigo-400" aria-hidden="true">
+                          <span className="text-zinc-600" aria-hidden="true">
                             ·
                           </span>
                         </>
@@ -4902,7 +5275,7 @@ export function App() {
                           setSelectedLeadIds([]);
                           setConfirmBulkDelete(false);
                         }}
-                        className="text-indigo-200 hover:text-white font-medium cursor-pointer whitespace-nowrap shrink-0"
+                        className="text-zinc-400 hover:text-white font-medium cursor-pointer whitespace-nowrap shrink-0"
                       >
                         Clear selection
                       </button>
@@ -4919,7 +5292,7 @@ export function App() {
                               e.target.value as ClientLead['status']
                             )
                           }
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-indigo-700 text-xs text-white focus:outline-none focus:border-white"
+                          className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-white"
                         >
                           <option value="Unqualified">Unqualified</option>
                           <option value="AI Qualified">AI Qualified</option>
@@ -4931,7 +5304,7 @@ export function App() {
                         <button
                           type="button"
                           onClick={handleBulkStatusChange}
-                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-zinc-100 text-zinc-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Change Status
                         </button>
@@ -4943,7 +5316,7 @@ export function App() {
                           aria-label="Select agent to assign to selected leads"
                           value={bulkAgentTarget}
                           onChange={(e) => setBulkAgentTarget(e.target.value)}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-indigo-700 text-xs text-white focus:outline-none focus:border-white max-w-[200px]"
+                          className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-white max-w-[200px]"
                         >
                           {humanAgents.length > 0 && (
                             <optgroup label="Human Field Agents">
@@ -4968,7 +5341,7 @@ export function App() {
                         <button
                           type="button"
                           onClick={handleBulkAssignAgent}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <UserCheck className="w-3.5 h-3.5" />
                           <span>Assign Agent</span>
@@ -4980,24 +5353,24 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setConfirmBulkDelete(true)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Delete ({validSelectedLeadIds.length})</span>
                         </button>
                       ) : (
-                        <div className="inline-flex items-center gap-1.5 pl-2 border-l border-indigo-700">
+                        <div className="inline-flex items-center gap-1.5 pl-2 border-l border-zinc-700">
                           <button
                             type="button"
                             onClick={handleBulkDeleteLeads}
-                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Confirm Delete {validSelectedLeadIds.length}
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmBulkDelete(false)}
-                            className="px-2.5 py-1.5 rounded-lg border border-indigo-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                            className="px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -5010,7 +5383,7 @@ export function App() {
                 <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <tr className="border-b border-zinc-200/80 bg-[#FAF9F7] text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                       <th className="py-3 pl-4 pr-2 w-10">
                         <input
                           ref={selectAllLeadsCheckboxRef}
@@ -5019,11 +5392,11 @@ export function App() {
                           checked={allFilteredLeadsSelected}
                           disabled={filteredCrmLeads.length === 0}
                           onChange={handleToggleSelectAllFilteredLeads}
-                          className="w-4 h-4 rounded border-slate-300 accent-indigo-950 cursor-pointer disabled:opacity-40"
+                          className="w-4 h-4 rounded border-zinc-300 accent-zinc-950 cursor-pointer disabled:opacity-40"
                         />
                       </th>
                       <th className="py-3 px-4">Client / Lead</th>
-                      <th className="py-3 px-4">Property Interest & Budget</th>
+                      <th className="py-3 px-4">Property Interest &amp; Budget</th>
                       <th className="py-3 px-4">AI Score</th>
                       <th className="py-3 px-4">Source</th>
                       <th className="py-3 px-4">Status</th>
@@ -5031,7 +5404,7 @@ export function App() {
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 text-xs">
+                  <tbody className="divide-y divide-zinc-100 text-xs">
                     {filteredCrmLeads.map((lead) => {
                         const isAnalyzingThisLead =
                           analyzingLeadId === lead.id;
@@ -5051,8 +5424,8 @@ export function App() {
                             <tr
                               className={`transition-colors ${
                                 isSelected
-                                  ? 'bg-indigo-50/50 hover:bg-indigo-50/75'
-                                  : 'hover:bg-slate-50/80'
+                                  ? 'bg-zinc-100/80 hover:bg-zinc-100'
+                                  : 'hover:bg-[#FAF9F7]'
                               }`}
                             >
                               <td className="py-3.5 pl-4 pr-2 align-top">
@@ -5063,43 +5436,43 @@ export function App() {
                                   onChange={() =>
                                     handleToggleLeadSelection(lead.id)
                                   }
-                                  className="mt-0.5 w-4 h-4 rounded border-slate-300 accent-indigo-950 cursor-pointer"
+                                  className="mt-0.5 w-4 h-4 rounded border-zinc-300 accent-zinc-950 cursor-pointer"
                                 />
                               </td>
                               <td className="py-3.5 px-4">
-                                <div className="font-bold text-slate-900">
+                                <div className="font-semibold text-zinc-950">
                                   {lead.name}
                                 </div>
-                                <div className="text-slate-500">
+                                <div className="text-zinc-500">
                                   {lead.email}
                                 </div>
-                                <div className="text-slate-400 text-[11px]">
+                                <div className="text-zinc-400 text-[11px] font-mono tabular-nums">
                                   {lead.phone}
                                 </div>
                                 {(assignedHuman || assignedAi) && (
-                                  <div className="text-[11px] text-slate-500 mt-1">
+                                  <div className="text-[11px] text-zinc-500 mt-1">
                                     Agent: {assignedHuman?.name || 'Unassigned'}
                                     {assignedAi ? ` · AI: ${assignedAi.name}` : ''}
                                   </div>
                                 )}
                               </td>
                               <td className="py-3.5 px-4">
-                                <div className="font-semibold text-slate-800">
+                                <div className="font-medium text-zinc-900">
                                   {lead.propertyInterest}
                                 </div>
-                                <div className="text-emerald-700 font-semibold">
-                                  Budget: {lead.budget} · {lead.timeline}
+                                <div className="text-emerald-700 font-medium font-mono tabular-nums mt-0.5">
+                                  {lead.budget} · {lead.timeline}
                                 </div>
                               </td>
                               <td className="py-3.5 px-4">
                                 <div className="flex flex-col items-start gap-1">
                                   <span
-                                    className={`inline-flex items-center px-2 py-0.5 rounded-md font-mono font-bold text-[11px] ${
+                                    className={`font-mono font-semibold text-xs tabular-nums ${
                                       lead.qualificationScore >= 90
-                                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                        ? 'text-emerald-700'
                                         : lead.qualificationScore >= 80
-                                        ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                        : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                        ? 'text-blue-700'
+                                        : 'text-amber-700'
                                     }`}
                                   >
                                     {lead.qualificationScore}/100
@@ -5110,154 +5483,219 @@ export function App() {
                                       onClick={() =>
                                         setAnalysisModalLeadId(lead.id)
                                       }
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 text-[10px] font-semibold hover:bg-slate-800"
+                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-700 hover:text-zinc-950 underline underline-offset-2 cursor-pointer"
                                       title="View AI Sentiment & Summary"
                                     >
-                                      <Sparkles className="w-2.5 h-2.5" />
+                                      <Sparkles className="w-2.5 h-2.5 text-amber-500" />
                                       {lead.aiAnalysis.sentiment}
                                     </button>
                                   )}
                                 </div>
                               </td>
-                              <td className="py-3.5 px-4">
-                                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium">
-                                  {lead.source}
-                                </span>
+                              <td className="py-3.5 px-4 text-zinc-600">
+                                {lead.source}
                               </td>
                               <td className="py-3.5 px-4">
                                 <button
+                                  type="button"
                                   onClick={() =>
                                     setLeadStatusFilter(lead.status)
                                   }
                                   title={`Filter by ${lead.status}`}
-                                  className={`px-2 py-0.5 rounded-md font-semibold transition-opacity hover:opacity-80 ${
-                                    lead.status === 'Closed Property'
-                                      ? 'bg-slate-900 text-amber-300 border border-slate-900'
-                                      : lead.status === 'Offer Submitted'
-                                      ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                      : lead.status === 'Tour Scheduled'
-                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                      : lead.status === 'AI Qualified'
-                                      ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                      : lead.status === 'Follow-Up Sent'
-                                      ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                      : 'bg-slate-100 text-slate-700'
-                                  }`}
+                                  className="inline-flex items-center gap-1.5 font-medium text-xs text-zinc-800 hover:text-zinc-950 hover:underline underline-offset-2 cursor-pointer whitespace-nowrap"
                                 >
-                                  {lead.status}
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                      lead.status === 'Closed Property'
+                                        ? 'bg-zinc-950'
+                                        : lead.status === 'Offer Submitted'
+                                        ? 'bg-violet-600'
+                                        : lead.status === 'Tour Scheduled'
+                                        ? 'bg-emerald-600'
+                                        : lead.status === 'AI Qualified'
+                                        ? 'bg-blue-600'
+                                        : lead.status === 'Follow-Up Sent'
+                                        ? 'bg-amber-600'
+                                        : 'bg-zinc-400'
+                                    }`}
+                                  />
+                                  <span>{lead.status}</span>
                                 </button>
                               </td>
                               <td className="py-3.5 px-4 max-w-xs">
-                                <p className="text-slate-600 line-clamp-2">
+                                <p className="text-zinc-600 line-clamp-2">
                                   {lead.notes}
                                 </p>
                               </td>
-                              <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                              <td className="py-3.5 px-4 text-right whitespace-nowrap relative">
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
                                     disabled={isAnalyzingThisLead}
                                     onClick={() => handleAnalyzeLeadWithAi(lead)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 font-semibold transition-colors disabled:opacity-60"
-                                    title="Analyze lead engagement history, sentiment & recommended next steps from chat logs & past emails"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-[11px] font-medium transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+                                    title="Analyze lead engagement history, sentiment & recommended next steps"
                                   >
                                     {isAnalyzingThisLead ? (
                                       <Loader2 className="w-3 h-3 animate-spin" />
                                     ) : (
-                                      <Sparkles className="w-3 h-3 text-amber-400" />
+                                      <Sparkles className="w-3 h-3 text-amber-300" />
                                     )}
-                                    <span>Analyze with AI</span>
+                                    <span>Analyze</span>
                                   </button>
                                   <button
+                                    type="button"
                                     onClick={() => {
-                                      setSelectedEmployeeId('elena');
-                                      setActiveTab('chat');
-                                      handleSendChat(
-                                        `Draft and send a personalized Gmail follow-up to ${lead.name} (${lead.email}) regarding "${lead.propertyInterest}" (Budget: ${lead.budget}).`
-                                      );
+                                      setVoiceCallTargetLeadId(lead.id);
+                                      setActiveTab('voice_qualifier');
                                     }}
-                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
-                                    title="Ask AI to Email Lead"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                    title="Launch AI Buyer Qualification & Price Negotiation Call"
                                   >
-                                    Email
+                                    <PhoneCall className="w-3 h-3 text-emerald-700" />
+                                    <span>AI Call</span>
                                   </button>
-                                  <button
-                                    onClick={() => {
-                                      const tomorrow2pm = new Date(
-                                        Date.now() + 86400000
-                                      );
-                                      tomorrow2pm.setHours(14, 0, 0, 0);
-                                      setPendingWorkspaceAction({
-                                        type: 'calendar',
-                                        employeeName: 'Maya Lin',
-                                        eventSummary: `Private Property Tour: ${lead.propertyInterest} (${assignedHuman?.name || 'Agent'} & ${lead.name})`,
-                                        eventDescription: `Property Showing for ${lead.name} (${lead.email}, ${lead.phone}) at ${lead.propertyInterest}.\nBudget: ${lead.budget} | Timeline: ${lead.timeline}\nAssigned Human Agent: ${assignedHuman?.name || 'Victoria Sterling'}`,
-                                        eventStartIso: tomorrow2pm.toISOString(),
-                                        eventDurationMinutes: 45,
-                                        attendeeEmail: lead.email,
-                                        assignedAgentId: assignedHuman?.id,
-                                      });
-                                    }}
-                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
-                                    title="Validate Calendar Conflicts & Book Showing"
-                                  >
-                                    Tour
-                                  </button>
-                                  <button
-                                    onClick={() =>
-                                      openScheduleReminderModal(lead)
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold transition-colors"
-                                    title="Schedule Follow-Up Notification Reminder"
-                                  >
-                                    <BellRing className="w-3 h-3 text-amber-600" />
-                                    Remind
-                                  </button>
-                                  <button
-                                    onClick={() => openEditLeadModal(lead)}
-                                    className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    onClick={() => handleDeleteLead(lead.id)}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+
+                                  <div className="relative">
+                                    <button
+                                      type="button"
+                                      aria-label={`More actions for ${lead.name}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setOpenLeadMenuId((prev) =>
+                                          prev === lead.id ? null : lead.id
+                                        );
+                                      }}
+                                      className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                        openLeadMenuId === lead.id
+                                          ? 'border-zinc-900 bg-zinc-900 text-white'
+                                          : 'border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-600'
+                                      }`}
+                                    >
+                                      <MoreHorizontal className="w-3.5 h-3.5" />
+                                    </button>
+
+                                    {openLeadMenuId === lead.id && (
+                                      <div
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="absolute right-0 top-full mt-1.5 w-48 rounded-xl border border-zinc-200 bg-white shadow-lg py-1.5 z-40 text-left"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenLeadMenuId(null);
+                                            setSelectedEmployeeId('elena');
+                                            setActiveTab('chat');
+                                            handleSendChat(
+                                              `Draft and send a personalized Gmail follow-up to ${lead.name} (${lead.email}) regarding "${lead.propertyInterest}" (Budget: ${lead.budget}).`
+                                            );
+                                          }}
+                                          className="w-full px-3 py-2 text-xs text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 flex items-center gap-2 cursor-pointer"
+                                        >
+                                          <Mail className="w-3.5 h-3.5 text-zinc-400" />
+                                          <span>Draft Email via AI</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenLeadMenuId(null);
+                                            const tomorrow2pm = new Date(
+                                              Date.now() + 86400000
+                                            );
+                                            tomorrow2pm.setHours(14, 0, 0, 0);
+                                            setPendingWorkspaceAction({
+                                              type: 'calendar',
+                                              employeeName: 'Maya Lin',
+                                              eventSummary: `Private Property Tour: ${lead.propertyInterest} (${assignedHuman?.name || 'Agent'} & ${lead.name})`,
+                                              eventDescription: `Property Showing for ${lead.name} (${lead.email}, ${lead.phone}) at ${lead.propertyInterest}.\nBudget: ${lead.budget} | Timeline: ${lead.timeline}\nAssigned Human Agent: ${assignedHuman?.name || 'Victoria Sterling'}`,
+                                              eventStartIso:
+                                                tomorrow2pm.toISOString(),
+                                              eventDurationMinutes: 45,
+                                              attendeeEmail: lead.email,
+                                              assignedAgentId: assignedHuman?.id,
+                                            });
+                                          }}
+                                          className="w-full px-3 py-2 text-xs text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 flex items-center gap-2 cursor-pointer"
+                                        >
+                                          <Calendar className="w-3.5 h-3.5 text-zinc-400" />
+                                          <span>Book Showing</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenLeadMenuId(null);
+                                            openScheduleReminderModal(lead);
+                                          }}
+                                          className="w-full px-3 py-2 text-xs text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 flex items-center gap-2 cursor-pointer"
+                                        >
+                                          <BellRing className="w-3.5 h-3.5 text-zinc-400" />
+                                          <span>Schedule Reminder</span>
+                                        </button>
+                                        {(isAdminSession ||
+                                          clientPermissions.canEditLeads) && (
+                                          <>
+                                            <div className="my-1 border-t border-zinc-100" />
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenLeadMenuId(null);
+                                                openEditLeadModal(lead);
+                                              }}
+                                              className="w-full px-3 py-2 text-xs text-zinc-700 hover:bg-zinc-50 hover:text-zinc-950 flex items-center gap-2 cursor-pointer"
+                                            >
+                                              <Edit3 className="w-3.5 h-3.5 text-zinc-400" />
+                                              <span>Edit Lead</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenLeadMenuId(null);
+                                                handleDeleteLead(lead.id);
+                                              }}
+                                              className="w-full px-3 py-2 text-xs text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                              <span>Delete Lead</span>
+                                            </button>
+                                          </>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                               </td>
                             </tr>
 
                             {/* Inline AI Lead Intelligence Summary Strip (when analyzed) */}
                             {lead.aiAnalysis && (
-                              <tr className="bg-slate-900/[0.03] border-b border-slate-200">
+                              <tr className="bg-[#FAF9F7] border-b border-zinc-200/80">
                                 <td colSpan={8} className="px-4 py-3">
-                                  <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-2xs flex flex-wrap items-start justify-between gap-3">
+                                  <div className="p-3.5 rounded-xl bg-white border border-zinc-200/80 flex flex-wrap items-start justify-between gap-3">
                                     <div className="space-y-1 flex-1 min-w-[260px]">
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 text-amber-300 text-[10px] font-bold">
-                                          <Sparkles className="w-3 h-3" />
+                                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                        <span className="inline-flex items-center gap-1 font-semibold text-zinc-950">
+                                          <Sparkles className="w-3 h-3 text-amber-600" />
                                           AI Lead Summary
                                         </span>
-                                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                                        <span className="text-zinc-300">·</span>
+                                        <span className="font-semibold text-emerald-700 font-mono tabular-nums">
                                           Sentiment: {lead.aiAnalysis.sentiment}{' '}
                                           ({lead.aiAnalysis.sentimentScore}/100)
                                         </span>
-                                        <span className="text-[10px] text-slate-400">
-                                          Based on{' '}
+                                        <span className="text-zinc-300">·</span>
+                                        <span className="text-[11px] text-zinc-400">
                                           {lead.aiAnalysis.analyzedChatLogCount}{' '}
-                                          chat/bot logs &{' '}
+                                          logs &amp;{' '}
                                           {lead.aiAnalysis.analyzedEmailCount}{' '}
                                           emails · {lead.aiAnalysis.generatedAt}
                                         </span>
                                       </div>
-                                      <p className="text-xs text-slate-700 leading-relaxed">
+                                      <p className="text-xs text-zinc-700 leading-relaxed">
                                         {lead.aiAnalysis.engagementSummary}
                                       </p>
                                       {lead.aiAnalysis.recommendedNextSteps?.[0] && (
-                                        <div className="text-[11px] text-slate-600 pt-0.5">
-                                          <strong className="text-slate-900">
+                                        <div className="text-[11px] text-zinc-600 pt-0.5">
+                                          <strong className="text-zinc-950 font-medium">
                                             Recommended Next Step (
                                             {
                                               lead.aiAnalysis
@@ -5283,9 +5721,9 @@ export function App() {
                                                 .recommendedNextSteps[0]
                                             )
                                           }
-                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-[11px] font-medium cursor-pointer transition-colors"
                                         >
-                                          <Sparkles className="w-3 h-3 text-amber-400" />
+                                          <Sparkles className="w-3 h-3 text-amber-300" />
                                           Run Next Step
                                         </button>
                                       )}
@@ -5294,7 +5732,7 @@ export function App() {
                                         onClick={() =>
                                           setAnalysisModalLeadId(lead.id)
                                         }
-                                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold"
+                                        className="px-2.5 py-1.5 rounded-lg border border-zinc-200 hover:bg-zinc-50 text-zinc-700 text-[11px] font-medium cursor-pointer transition-colors"
                                       >
                                         Full AI Report →
                                       </button>
@@ -5347,6 +5785,9 @@ export function App() {
             leads={leads}
             properties={properties}
             googleAccountEmail={googleEmail}
+            canManageHumanAgents={
+              isAdminSession || clientPermissions.canManageHumanAgents
+            }
             onAddOrEditAgent={handleAddOrEditHumanAgent}
             onDeleteAgent={handleDeleteHumanAgent}
             onConnectAgentCalendarOAuth={handleConnectAgentCalendarOAuth}
@@ -5379,6 +5820,9 @@ export function App() {
             llmSettings={llmSettings}
             googleEmail={googleEmail}
             googleToken={googleToken}
+            canManageChannels={
+              isAdminSession || clientPermissions.canManageChannels
+            }
             onConnectGoogle={() => handleConnectGoogle()}
             onDisconnectGoogle={handleDisconnectGoogle}
             onLeadCaptured={(newLead) => {
@@ -5422,10 +5866,75 @@ export function App() {
         )}
 
         {/* ====================================================================
+            VIEW 5C: AI BUYER CALLS, QUALIFICATION & NEGOTIATION ENGINE
+            ==================================================================== */}
+        {activeTab === 'voice_qualifier' && (
+          <AiBuyerCallsView
+            leads={leads}
+            properties={properties}
+            humanAgents={humanAgents}
+            llmSettings={llmSettings}
+            initialLeadId={voiceCallTargetLeadId}
+            onClearInitialLead={() => setVoiceCallTargetLeadId(null)}
+            onUpdateLeadFromCall={(leadId, updates) => {
+              setLeads((prev) =>
+                prev.map((l) =>
+                  l.id === leadId
+                    ? {
+                        ...l,
+                        ...Object.fromEntries(
+                          Object.entries(updates).filter(
+                            ([, v]) => v !== undefined
+                          )
+                        ),
+                      }
+                    : l
+                )
+              );
+            }}
+            onBookShowingForLead={(lead, matchedProp) => {
+              const assignedHuman =
+                humanAgents.find((a) => a.id === lead.assignedHumanAgentId) ||
+                humanAgents[0];
+              const tomorrow2pm = new Date(Date.now() + 86400000);
+              tomorrow2pm.setHours(14, 0, 0, 0);
+              setPendingWorkspaceAction({
+                type: 'calendar',
+                employeeName: 'Maya Lin',
+                eventSummary: `Verified Buyer Showing: ${
+                  matchedProp?.title || lead.propertyInterest
+                } (${assignedHuman?.name || 'Agent'} & ${lead.name})`,
+                eventDescription: `Verified Real Buyer Tour for ${lead.name} (${
+                  lead.email || 'No email'
+                }, ${lead.phone}).\nVerified Budget: ${
+                  lead.budget
+                } | Timeline: ${lead.timeline}\nNotes: ${lead.notes}`,
+                eventStartIso: tomorrow2pm.toISOString(),
+                eventDurationMinutes: 45,
+                attendeeEmail: lead.email || assignedHuman?.email || '',
+                assignedAgentId: assignedHuman?.id,
+              });
+            }}
+            onLogActivity={(entry) => {
+              appendBotLog({
+                employeeId: 'clara',
+                employeeName: 'Marcus Vance',
+                employeeRole: 'AI Buyer Qualifier & Negotiator',
+                category: entry.category,
+                status: 'SUCCESS',
+                title: entry.title,
+                detail: entry.detail,
+                channelOrTool: entry.channelOrTool,
+              });
+            }}
+          />
+        )}
+
+        {/* ====================================================================
             VIEW 6: CLEAN DEVELOPER / ADMIN PANEL
             ==================================================================== */}
         {activeTab === 'b2b_portal' && licenseSession.role === 'ADMIN' && (
-          <div className="flex-1 overflow-y-auto p-6 bg-slate-50 text-slate-900">
+          <div className="flex-1 overflow-y-auto p-6 bg-[#FAF9F7] text-zinc-950">
             <AdminLicenseEnquiriesView
               initialSubTab={adminPortalSubTab}
               onOpenLandingPreview={() => setShowPublicLandingPage(true)}
@@ -5505,16 +6014,16 @@ export function App() {
           MODAL 3: ADD / EDIT PROPERTY MODAL
           ==================================================================== */}
       {propertyModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-xl border border-zinc-200/80 shadow-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-200/80 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-950 flex items-center gap-2">
                 <Home className="w-4 h-4" />
                 {editingProperty ? 'Edit Property Listing' : 'Add New Property'}
               </h3>
               <button
                 onClick={() => setPropertyModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="text-zinc-400 hover:text-zinc-700 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -5524,7 +6033,7 @@ export function App() {
               className="p-5 space-y-3 text-xs"
             >
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   Property Title
                 </label>
                 <input
@@ -5535,12 +6044,12 @@ export function App() {
                     setPropForm({ ...propForm, title: e.target.value })
                   }
                   placeholder="e.g. The Sterling Penthouse"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Address
                   </label>
                   <input
@@ -5550,11 +6059,11 @@ export function App() {
                       setPropForm({ ...propForm, address: e.target.value })
                     }
                     placeholder="420 Mercer St, NY"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Neighborhood
                   </label>
                   <input
@@ -5567,13 +6076,13 @@ export function App() {
                       })
                     }
                     placeholder="SoHo, Manhattan"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Price
                   </label>
                   <input
@@ -5586,11 +6095,11 @@ export function App() {
                       })
                     }
                     placeholder="$6,500,000"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Status
                   </label>
                   <select
@@ -5601,7 +6110,7 @@ export function App() {
                         status: e.target.value as PropertyListing['status'],
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-zinc-950"
                   >
                     <option value="Active">Active</option>
                     <option value="Pocket Listing">Pocket Listing</option>
@@ -5611,7 +6120,7 @@ export function App() {
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Beds
                   </label>
                   <input
@@ -5623,11 +6132,11 @@ export function App() {
                         beds: Number(e.target.value),
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Baths
                   </label>
                   <input
@@ -5639,11 +6148,11 @@ export function App() {
                         baths: Number(e.target.value),
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Sq Ft
                   </label>
                   <input
@@ -5652,7 +6161,7 @@ export function App() {
                     onChange={(e) =>
                       setPropForm({ ...propForm, sqft: e.target.value })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
               </div>
@@ -5660,13 +6169,13 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setPropertyModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600"
+                  className="px-4 py-2 rounded-lg border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold"
+                  className="px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white font-semibold cursor-pointer"
                 >
                   Save Property
                 </button>
@@ -5680,23 +6189,23 @@ export function App() {
           MODAL 4: ADD / EDIT LEAD OR CLIENT MODAL
           ==================================================================== */}
       {leadModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-xl border border-zinc-200/80 shadow-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-200/80 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-950 flex items-center gap-2">
                 <UserPlus className="w-4 h-4" />
                 {editingLead ? 'Edit Lead / Client' : 'Add New Lead / Client'}
               </h3>
               <button
                 onClick={() => setLeadModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700"
+                className="text-zinc-400 hover:text-zinc-700 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSaveLead} className="p-5 space-y-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   Client Full Name
                 </label>
                 <input
@@ -5707,12 +6216,12 @@ export function App() {
                     setLeadForm({ ...leadForm, name: e.target.value })
                   }
                   placeholder="e.g. Victoria Sterling"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Email Address
                   </label>
                   <input
@@ -5722,11 +6231,11 @@ export function App() {
                       setLeadForm({ ...leadForm, email: e.target.value })
                     }
                     placeholder="client@domain.com"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Phone Number
                   </label>
                   <input
@@ -5736,13 +6245,13 @@ export function App() {
                       setLeadForm({ ...leadForm, phone: e.target.value })
                     }
                     placeholder="+1 (310) 555-0192"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Budget
                   </label>
                   <input
@@ -5752,11 +6261,11 @@ export function App() {
                       setLeadForm({ ...leadForm, budget: e.target.value })
                     }
                     placeholder="$5.5M"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">
+                  <label className="block font-medium text-zinc-700 mb-1">
                     Status
                   </label>
                   <select
@@ -5767,7 +6276,7 @@ export function App() {
                         status: e.target.value as ClientLead['status'],
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-zinc-950"
                   >
                     <option value="Unqualified">
                       Unqualified (Inbound Inquiry)
@@ -5781,7 +6290,7 @@ export function App() {
                 </div>
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   Property Interest
                 </label>
                 <input
@@ -5794,11 +6303,11 @@ export function App() {
                     })
                   }
                   placeholder="The Mercer Penthouse"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   Notes
                 </label>
                 <textarea
@@ -5808,20 +6317,20 @@ export function App() {
                     setLeadForm({ ...leadForm, notes: e.target.value })
                   }
                   placeholder="Pre-approved buyer, prefers morning showings..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div className="pt-3 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setLeadModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600"
+                  className="px-4 py-2 rounded-lg border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold"
+                  className="px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white font-semibold cursor-pointer"
                 >
                   Save Client Lead
                 </button>
@@ -5835,10 +6344,10 @@ export function App() {
           MODAL 5: CREATE OR EDIT AI EMPLOYEE (BOT)
           ==================================================================== */}
       {newBotModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
-              <h3 className="text-sm font-bold flex items-center gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-xl border border-zinc-200/80 shadow-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between bg-[#111315] text-white">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
                 <Bot className="w-4 h-4 text-amber-400" />
                 {editingBotId
                   ? 'Edit AI Employee (Name, Role & Instructions)'
@@ -5849,14 +6358,14 @@ export function App() {
                   setNewBotModalOpen(false);
                   setEditingBotId(null);
                 }}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="text-zinc-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleCreateBot} className="p-5 space-y-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   AI Agent Name *
                 </label>
                 <input
@@ -5865,11 +6374,11 @@ export function App() {
                   value={newBotName}
                   onChange={(e) => setNewBotName(e.target.value)}
                   placeholder="e.g. Sophia Grant"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   Role / Title *
                 </label>
                 <input
@@ -5878,11 +6387,11 @@ export function App() {
                   value={newBotRole}
                   onChange={(e) => setNewBotRole(e.target.value)}
                   placeholder="e.g. Escrow & Closing Coordinator"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   Specialty
                 </label>
                 <input
@@ -5890,11 +6399,11 @@ export function App() {
                   value={newBotSpecialty}
                   onChange={(e) => setNewBotSpecialty(e.target.value)}
                   placeholder="e.g. Inspection deadlines, disclosures & buyer follow-up"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
+                <label className="block font-medium text-zinc-700 mb-1">
                   Instructions / System Prompt
                 </label>
                 <textarea
@@ -5902,7 +6411,7 @@ export function App() {
                   value={newBotPrompt}
                   onChange={(e) => setNewBotPrompt(e.target.value)}
                   placeholder="Describe how this AI agent should talk and what tasks it handles..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
               <div className="pt-3 flex items-center justify-between gap-2">
@@ -5928,13 +6437,13 @@ export function App() {
                       setNewBotModalOpen(false);
                       setEditingBotId(null);
                     }}
-                    className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 cursor-pointer"
+                    className="px-4 py-2 rounded-lg border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                    className="px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white font-semibold cursor-pointer"
                   >
                     {editingBotId ? 'Save Changes' : 'Create AI Employee'}
                   </button>
@@ -5949,16 +6458,16 @@ export function App() {
           MODAL 6: SCHEDULE FOLLOW-UP REMINDER MODAL
           ==================================================================== */}
       {reminderModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
-              <h3 className="text-sm font-bold flex items-center gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-xl border border-zinc-200/80 shadow-xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between bg-[#111315] text-white">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
                 <BellRing className="w-4 h-4 text-amber-400" />
                 Schedule Follow-Up Reminder
               </h3>
               <button
                 onClick={() => setReminderModalOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="text-zinc-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -5968,7 +6477,7 @@ export function App() {
               className="p-5 space-y-3.5 text-xs"
             >
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
+                <label className="block font-semibold text-zinc-700 mb-1">
                   Client / Lead
                 </label>
                 <select
@@ -5986,7 +6495,7 @@ export function App() {
                       }));
                     }
                   }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-medium text-slate-900"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-[#FAF9F7] font-medium text-zinc-950 focus:outline-none focus:border-zinc-950"
                 >
                   {leads.map((l) => (
                     <option key={l.id} value={l.id}>
@@ -5997,7 +6506,7 @@ export function App() {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
+                <label className="block font-semibold text-zinc-700 mb-1">
                   Follow-Up Task Description
                 </label>
                 <input
@@ -6011,13 +6520,13 @@ export function App() {
                     })
                   }
                   placeholder="e.g. Call client to confirm twilight tour & proof of funds"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-zinc-700 mb-1">
                     Follow-Up Channel
                   </label>
                   <select
@@ -6028,7 +6537,7 @@ export function App() {
                         channel: e.target.value as LeadReminder['channel'],
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-zinc-950"
                   >
                     <option value="Email">Email (Gmail)</option>
                     <option value="Phone Call">Phone Call</option>
@@ -6038,7 +6547,7 @@ export function App() {
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-zinc-700 mb-1">
                     Assign AI Employee
                   </label>
                   <select
@@ -6049,7 +6558,7 @@ export function App() {
                         assignedEmployeeId: e.target.value,
                       })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-zinc-950"
                   >
                     {employees.map((emp) => (
                       <option key={emp.id} value={emp.id}>
@@ -6061,7 +6570,7 @@ export function App() {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1.5">
+                <label className="block font-semibold text-zinc-700 mb-1.5">
                   When to Trigger Notification
                 </label>
                 <div className="grid grid-cols-2 gap-2">
@@ -6091,10 +6600,10 @@ export function App() {
                       onClick={() =>
                         setReminderForm({ ...reminderForm, duePreset: opt.id })
                       }
-                      className={`px-3 py-2 rounded-lg border text-left font-semibold transition-all flex items-center gap-1.5 ${
+                      className={`px-3 py-2 rounded-lg border text-left font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
                         reminderForm.duePreset === opt.id
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          ? 'bg-zinc-950 text-white border-zinc-950'
+                          : 'bg-[#FAF9F7] text-zinc-700 border-zinc-200/80 hover:bg-zinc-100'
                       }`}
                     >
                       <Clock className="w-3.5 h-3.5 shrink-0" />
@@ -6113,7 +6622,7 @@ export function App() {
                         customDueIso: e.target.value,
                       })
                     }
-                    className="mt-2 w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    className="mt-2 w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 )}
               </div>
@@ -6122,13 +6631,13 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setReminderModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600"
+                  className="px-4 py-2 rounded-lg border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white font-semibold cursor-pointer"
                 >
                   <BellRing className="w-3.5 h-3.5 text-amber-400" />
                   Schedule Reminder
@@ -6143,24 +6652,24 @@ export function App() {
           LIVE REMINDER NOTIFICATION BANNER (FIRES WHEN REMINDER IS DUE)
           ==================================================================== */}
       {activeReminderToast && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full bg-slate-900 text-white border border-slate-700 rounded-2xl shadow-2xl p-4 space-y-3">
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full bg-[#111315] text-white border border-zinc-800 rounded-xl shadow-2xl p-4 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-amber-500 text-zinc-950 flex items-center justify-center shrink-0">
                 <BellRing className="w-4 h-4" />
               </div>
               <div>
-                <div className="text-xs font-bold text-amber-400 uppercase tracking-wider">
+                <div className="text-[11px] font-semibold text-amber-400 uppercase tracking-wider">
                   Follow-Up Reminder Due Now
                 </div>
-                <div className="text-sm font-bold text-white">
+                <div className="text-sm font-semibold text-white">
                   {activeReminderToast.leadName}
                 </div>
               </div>
             </div>
             <button
               onClick={() => setActiveReminderToast(null)}
-              className="text-slate-400 hover:text-white"
+              className="text-zinc-400 hover:text-white cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

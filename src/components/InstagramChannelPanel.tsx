@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { ClientLead, PropertyListing } from '../types/brokerage';
 import { LlmProviderSettings } from './GuidedOnboardingModal';
+import { launchNangoConnectFlow } from '../services/nangoClient';
 
 interface InstagramStatusData {
   connected: boolean;
@@ -28,6 +29,7 @@ interface InstagramStatusData {
   pageId: string;
   authMethod: string | null;
   verifiedDetail: string;
+  nangoConfigured?: boolean;
   metaOAuthConfigured: boolean;
   callbackUrl: string;
   webhookUrl: string;
@@ -133,6 +135,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
 
   // Meta OAuth Popup state
   const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [connectingNango, setConnectingNango] = useState(false);
   const [pendingSelectionId, setPendingSelectionId] = useState<string | null>(
     null
   );
@@ -228,6 +231,13 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
 
   useEffect(() => {
     void fetchStatus();
+    const handleNangoUpdate = () => {
+      void fetchStatus();
+    };
+    window.addEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    return () => {
+      window.removeEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    };
   }, [fetchStatus]);
 
   const loadFeed = useCallback(
@@ -265,6 +275,18 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
   useEffect(() => {
     if (status?.connected) {
       void loadFeed(feedMode);
+      const handleAutopilotSync = () => {
+        void loadFeed(feedMode);
+      };
+      const timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        void loadFeed(feedMode);
+      }, 20000);
+      window.addEventListener('atelier:autopilot-synced', handleAutopilotSync);
+      return () => {
+        clearInterval(timer);
+        window.removeEventListener('atelier:autopilot-synced', handleAutopilotSync);
+      };
     } else {
       setConversations([]);
       setMediaItems([]);
@@ -389,7 +411,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
       if (!res.ok || !data.ok || !data.url) {
         throw new Error(
           data.error ||
-            'Add META_APP_ID and META_APP_SECRET in Settings > Secrets to enable 1-click Meta login.'
+            'Direct Instagram login is currently unavailable. Please connect via Nango.'
         );
       }
 
@@ -523,6 +545,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
         setMediaItems([]);
         setReplyTarget(null);
         setNotice({ type: 'success', text: 'Instagram disconnected cleanly.' });
+        window.dispatchEvent(new CustomEvent('atelier:nango-connections-updated'));
         await fetchStatus();
       }
     } finally {
@@ -699,22 +722,16 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
     }
   };
 
-  const callbackUrl =
-    status?.callbackUrl ||
-    (typeof window !== 'undefined'
-      ? `${window.location.origin}/api/oauth/meta/callback`
-      : '');
-
   return (
     <div className="space-y-6">
       {/* Connection & Automation Card */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+      <div className="bg-white border border-zinc-200/80 rounded-xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-zinc-950">
               Connect Instagram Business
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-zinc-500">
               Read Instagram DMs and Reel comments, capture buyer leads into
               your CRM, and reply with AI-matched property details.
             </p>
@@ -727,7 +744,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>{status.accountHandle}</span>
                 </div>
-                <div className="text-[11px] text-slate-500 font-mono">
+                <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
                   ID: {status.igAccountId}
                 </div>
               </div>
@@ -735,29 +752,30 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                 type="button"
                 disabled={disconnecting}
                 onClick={handleDisconnect}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:text-rose-700 hover:border-rose-200 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:text-rose-700 hover:border-rose-200 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 {disconnecting ? 'Disconnecting...' : 'Disconnect'}
               </button>
             </div>
           ) : loadingStatus ? (
-            <span className="text-xs text-slate-500">Checking Instagram...</span>
+            <span className="text-xs text-zinc-500">Checking Instagram...</span>
           ) : (
-            <div className="inline-flex rounded-xl bg-slate-100 p-1 self-start sm:self-auto">
+            <div className="inline-flex rounded-lg bg-zinc-100 p-1 self-start sm:self-auto">
               <button
                 type="button"
                 onClick={() => {
                   setConnectTab('oauth');
                   setNotice(null);
                 }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   connectTab === 'oauth'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
                 }`}
               >
-                1-Click Meta Login
+                <Link2 className="w-3.5 h-3.5" />
+                1-Click Instagram (Nango)
               </button>
               <button
                 type="button"
@@ -765,13 +783,14 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                   setConnectTab('token');
                   setNotice(null);
                 }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   connectTab === 'token'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
                 }`}
               >
-                Direct Meta Token
+                <KeyRound className="w-3.5 h-3.5" />
+                Direct Access Token
               </button>
             </div>
           )}
@@ -816,72 +835,85 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                 </div>
               </div>
             ) : connectTab === 'oauth' ? (
-              <div className="space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div className="space-y-1 max-w-xl">
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      Requires an Instagram Professional (Business or Creator)
-                      account linked to a Facebook Page. Click below to sign in
-                      through Meta and authorize DM and comment access.
-                    </p>
-                    {!status?.metaOAuthConfigured && (
-                      <p className="text-[11px] text-amber-700">
-                        Add <code className="font-mono">META_APP_ID</code> and{' '}
-                        <code className="font-mono">META_APP_SECRET</code> in
-                        Settings &gt; Secrets first—or switch to{' '}
-                        <strong>Direct Meta Token</strong> to connect right
-                        now.
-                      </p>
-                    )}
-                  </div>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border border-slate-200 rounded-xl p-4">
+                <p className="text-xs text-slate-600 max-w-xl leading-relaxed">
+                  Connect your Instagram Business account via Nango in one click
+                  to sync DMs, Reel comments, and buyer leads.
+                </p>
 
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
                   <button
                     type="button"
-                    disabled={connectingOAuth}
-                    onClick={() => void handleStartMetaOAuth()}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+                    disabled={connectingNango || connectingOAuth}
+                    onClick={async () => {
+                      setConnectingNango(true);
+                      setNotice(null);
+                      try {
+                        const res = await launchNangoConnectFlow({
+                          purpose: 'channel',
+                          providerConfigKey: 'instagram',
+                        });
+                        setNotice({
+                          type: 'success',
+                          text: `Connected Instagram (${res?.connection?.accountHandle || 'via Nango'}).`,
+                        });
+                        await fetchStatus();
+                        onConnectionChange?.(true);
+                        window.dispatchEvent(
+                          new CustomEvent('atelier:nango-connections-updated')
+                        );
+                        onLogActivity({
+                          title: 'Instagram Connected via Nango',
+                          detail: `Authorized ${res?.connection?.accountHandle || 'Instagram'} via Nango.`,
+                          category: 'SYSTEM',
+                          channelOrTool: 'Instagram',
+                        });
+                      } catch (err: any) {
+                        setNotice({
+                          type: 'error',
+                          text:
+                            err?.message ||
+                            'Could not connect Instagram via Nango.',
+                        });
+                      } finally {
+                        setConnectingNango(false);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    {connectingOAuth ? (
+                    {connectingNango ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Waiting for Meta...
+                        Connecting Instagram...
                       </>
                     ) : (
                       <>
-                        <Instagram className="w-3.5 h-3.5" />
-                        Connect Instagram with Meta
+                        <Link2 className="w-3.5 h-3.5" />
+                        Connect Instagram via Nango
                       </>
                     )}
                   </button>
-                </div>
 
-                {/* Callback URL copy strip for Meta Developer Console */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="block text-[11px] font-medium text-slate-600">
-                      Meta OAuth Redirect URI (add in Facebook Login Settings)
-                    </span>
-                    <span className="block text-xs font-mono text-slate-800 truncate">
-                      {callbackUrl}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText('ig_callback', callbackUrl)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
-                  >
-                    {copiedKey === 'ig_callback' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy URI
-                      </>
-                    )}
-                  </button>
+                  {!status?.nangoConfigured && status?.metaOAuthConfigured && (
+                    <button
+                      type="button"
+                      disabled={connectingOAuth || connectingNango}
+                      onClick={() => void handleStartMetaOAuth()}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {connectingOAuth ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Waiting for Meta...
+                        </>
+                      ) : (
+                        <>
+                          <Instagram className="w-3.5 h-3.5" />
+                          Direct Meta Login
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (
@@ -889,7 +921,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                   <div className="sm:col-span-8">
                     <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Meta Page / Instagram Graph Access Token
+                      Instagram Graph Access Token
                     </label>
                     <input
                       type="password"
@@ -916,30 +948,13 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
 
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <p className="text-xs text-slate-500">
-                    Generate a token with{' '}
-                    <code className="font-mono text-slate-700">
-                      instagram_basic
-                    </code>
-                    ,{' '}
-                    <code className="font-mono text-slate-700">
-                      instagram_manage_messages
-                    </code>{' '}
-                    in{' '}
-                    <a
-                      href="https://developers.facebook.com/tools/explorer/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-0.5 font-medium text-slate-800 underline hover:text-slate-950"
-                    >
-                      Meta Graph API Explorer
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                    .
+                    Encrypted and stored securely on the server for your
+                    workspace.
                   </p>
                   <button
                     type="submit"
                     disabled={connectingToken}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {connectingToken ? (
                       <>
@@ -1042,16 +1057,16 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
 
       {/* Bio Link Capture Strip (Always Ready — Even Before Meta OAuth) */}
       {leadFormUrl && (
-        <div className="bg-white border border-slate-200 rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="bg-white border border-zinc-200/80 rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-[#FAF9F7] border border-zinc-200/80 text-zinc-700 flex items-center justify-center shrink-0">
               <Link2 className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-900">
+              <div className="text-xs font-semibold text-zinc-950">
                 Instagram Bio &amp; Story Inquiry Link
               </div>
-              <div className="text-xs text-slate-500 truncate mt-0.5">
+              <div className="text-xs text-zinc-500 truncate mt-0.5">
                 Put this link in your Instagram bio—every buyer inquiry
                 auto-matches your listings and saves to CRM Leads.
               </div>
@@ -1060,7 +1075,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
           <button
             type="button"
             onClick={() => copyText('bio_link', leadFormUrl)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
           >
             {copiedKey === 'bio_link' ? (
               <>
@@ -1080,16 +1095,16 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
       {/* Main Split: Live DM Inbox & Reels Comments (Left 7) + AI Reply Composer (Right 5) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: DM Inbox / Reels & Comments */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-            <div className="inline-flex rounded-xl bg-slate-100 p-1">
+        <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+            <div className="inline-flex rounded-lg bg-zinc-100 p-1">
               <button
                 type="button"
                 onClick={() => setFeedMode('dms')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   feedMode === 'dms'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
                 }`}
               >
                 <MessageSquare className="w-3.5 h-3.5" />
@@ -1098,10 +1113,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setFeedMode('reels')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   feedMode === 'reels'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
                 }`}
               >
                 <Film className="w-3.5 h-3.5" />
@@ -1114,7 +1129,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                 type="button"
                 disabled={loadingFeed}
                 onClick={() => void loadFeed(feedMode)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${loadingFeed ? 'animate-spin' : ''}`}
@@ -1387,51 +1402,51 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
         {/* Right: Send DM / Comment Reply Composer */}
         <form
           onSubmit={handleSendReply}
-          className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-4"
+          className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col justify-between gap-4"
         >
           <div className="space-y-4">
-            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-4">
+            <div className="flex items-start justify-between gap-2 border-b border-zinc-100 pb-4">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 className="text-base font-semibold text-zinc-950">
                   {replyTarget?.kind === 'comment'
                     ? 'Reply to Reel Comment'
                     : 'Send Instagram DM'}
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-zinc-500 mt-0.5">
                   Draft a reply using your active property listings and send
                   directly on Instagram.
                 </p>
               </div>
               {aiModelLabel && (
-                <span className="text-[11px] text-slate-500 shrink-0">
+                <span className="text-[11px] text-zinc-500 shrink-0">
                   {aiModelLabel}
                 </span>
               )}
             </div>
 
             {replyTarget ? (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+              <div className="rounded-lg border border-zinc-200/80 bg-[#FAF9F7] p-3 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-900">
+                  <span className="text-xs font-semibold text-zinc-950">
                     To: {replyTarget.label}
                   </span>
                   <button
                     type="button"
                     onClick={() => setReplyTarget(null)}
-                    className="text-[11px] text-slate-500 hover:text-slate-900"
+                    className="text-[11px] text-zinc-500 hover:text-zinc-950 cursor-pointer"
                   >
                     Clear
                   </button>
                 </div>
                 {replyTarget.incomingText && (
-                  <p className="text-[11px] text-slate-600 line-clamp-2">
+                  <p className="text-[11px] text-zinc-600 line-clamp-2">
                     &ldquo;{replyTarget.incomingText}&rdquo;
                   </p>
                 )}
               </div>
             ) : (
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Recipient Instagram Scoped ID (or pick a DM on the left)
                 </label>
                 <input
@@ -1439,14 +1454,14 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                   value={manualRecipientId}
                   onChange={(e) => setManualRecipientId(e.target.value)}
                   placeholder="Select a conversation on the left..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none"
                 />
               </div>
             )}
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-zinc-700">
                   Message
                 </label>
                 <button
@@ -1460,7 +1475,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                       promptNote: replyText.trim(),
                     })
                   }
-                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-950 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {draftingAi ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1476,7 +1491,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
                 placeholder="Write your reply, or type a quick note (e.g. 'share 3BHK villa price and weekend tour') and click AI Draft..."
-                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-900 leading-relaxed placeholder:text-slate-400 focus:border-slate-900 focus:outline-none resize-y"
+                className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] p-3 text-xs text-zinc-900 leading-relaxed placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none resize-y"
               />
             </div>
           </div>
@@ -1484,7 +1499,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
           <div className="space-y-3">
             {sendNotice && (
               <div
-                className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                className={`rounded-lg px-3 py-2 text-xs flex items-center gap-2 ${
                   sendNotice.type === 'success'
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     : 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -1502,7 +1517,7 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
             <button
               type="submit"
               disabled={!status?.connected || sendingReply}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               {sendingReply

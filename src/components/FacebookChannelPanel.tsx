@@ -10,8 +10,6 @@ import {
   AlertCircle,
   LogOut,
   Loader2,
-  Copy,
-  Check,
   ExternalLink,
   MessageSquare,
   FileText,
@@ -21,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ClientLead, PropertyListing } from '../types/brokerage';
 import { LlmProviderSettings } from './GuidedOnboardingModal';
+import { launchNangoConnectFlow } from '../services/nangoClient';
 
 interface FacebookStatusData {
   connected: boolean;
@@ -30,6 +29,7 @@ interface FacebookStatusData {
   instagramAlsoConnected: boolean;
   authMethod: string | null;
   verifiedDetail: string;
+  nangoConfigured?: boolean;
   metaOAuthConfigured: boolean;
   callbackUrl: string;
   webhookUrl: string;
@@ -146,8 +146,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
 }) => {
   const [status, setStatus] = useState<FacebookStatusData | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
-  const [connectTab, setConnectTab] = useState<'token' | 'oauth'>('token');
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [connectTab, setConnectTab] = useState<'oauth' | 'token'>('oauth');
 
   // Direct Meta Token connect state (auto-links Instagram too!)
   const [tokenInput, setTokenInput] = useState('');
@@ -157,6 +156,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
 
   // Meta OAuth Popup state
   const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [connectingNango, setConnectingNango] = useState(false);
   const [pendingSelectionId, setPendingSelectionId] = useState<string | null>(
     null
   );
@@ -215,18 +215,6 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
     }
   };
 
-  const copyText = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      setTimeout(() => {
-        setCopiedKey((prev) => (prev === key ? null : prev));
-      }, 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-
   const fetchStatus = useCallback(async () => {
     setLoadingStatus(true);
     try {
@@ -255,6 +243,13 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
 
   useEffect(() => {
     void fetchStatus();
+    const handleNangoUpdate = () => {
+      void fetchStatus();
+    };
+    window.addEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    return () => {
+      window.removeEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    };
   }, [fetchStatus]);
 
   const loadFeed = useCallback(
@@ -298,6 +293,18 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
   useEffect(() => {
     if (status?.connected) {
       void loadFeed(feedMode);
+      const handleAutopilotSync = () => {
+        void loadFeed(feedMode);
+      };
+      const timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        void loadFeed(feedMode);
+      }, 20000);
+      window.addEventListener('atelier:autopilot-synced', handleAutopilotSync);
+      return () => {
+        clearInterval(timer);
+        window.removeEventListener('atelier:autopilot-synced', handleAutopilotSync);
+      };
     }
   }, [status?.connected, feedMode, loadFeed]);
 
@@ -433,7 +440,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
       if (!res.ok || !data.ok || !data.url) {
         throw new Error(
           data.error ||
-            'Meta 1-Click OAuth needs META_APP_ID and META_APP_SECRET configured on the server first.'
+            'Direct Facebook login is currently unavailable. Please connect via Nango.'
         );
       }
 
@@ -577,6 +584,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
           type: 'success',
           text: 'Facebook Page disconnected cleanly.',
         });
+        window.dispatchEvent(new CustomEvent('atelier:nango-connections-updated'));
         await fetchStatus();
       }
     } finally {
@@ -747,16 +755,16 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
   return (
     <div className="space-y-6">
       {/* Connection & Setup Card */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-100 pb-4">
+      <div className="bg-white border border-zinc-200/80 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-zinc-100 pb-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Facebook className="w-4 h-4 text-slate-900" />
-              <h2 className="text-base font-semibold text-slate-900">
+              <Facebook className="w-4 h-4 text-zinc-950" />
+              <h2 className="text-base font-semibold text-zinc-950">
                 Facebook Page, Messenger &amp; Lead Ads
               </h2>
             </div>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-zinc-500">
               {loadingStatus
                 ? 'Checking Facebook connection...'
                 : status?.connected
@@ -775,7 +783,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                 type="button"
                 onClick={() => void loadFeed(feedMode)}
                 disabled={loadingFeed}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${loadingFeed ? 'animate-spin' : ''}`}
@@ -786,7 +794,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                 type="button"
                 onClick={handleDisconnect}
                 disabled={disconnecting}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 {disconnecting ? 'Disconnecting...' : 'Disconnect'}
@@ -797,7 +805,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
 
         {notice && (
           <div
-            className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${
+            className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs ${
               notice.type === 'success'
                 ? 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
                 : 'border-rose-200 bg-rose-50/70 text-rose-900'
@@ -815,177 +823,190 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
         {!status?.connected && (
           <div className="space-y-5">
             {/* Segmented Connect Mode Selector */}
-            <div className="inline-flex rounded-xl bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => setConnectTab('token')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  connectTab === 'token'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                Direct Meta Token (Facebook + Instagram)
-              </button>
+            <div className="inline-flex rounded-lg bg-zinc-100 p-1">
               <button
                 type="button"
                 onClick={() => setConnectTab('oauth')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   connectTab === 'oauth'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
                 }`}
               >
                 <Link2 className="w-3.5 h-3.5" />
-                1-Click Meta OAuth
+                1-Click Facebook (Nango)
+              </button>
+              <button
+                type="button"
+                onClick={() => setConnectTab('token')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  connectTab === 'token'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Direct Access Token
               </button>
             </div>
 
             {connectTab === 'token' ? (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <form
-                  onSubmit={handleConnectToken}
-                  className="lg:col-span-7 space-y-4"
-                >
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Meta Graph API Access Token
-                    </label>
-                    <input
-                      type="password"
-                      value={tokenInput}
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      placeholder="EAA..."
-                      required
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-mono text-slate-900 focus:border-slate-400 focus:outline-none"
-                    />
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      Encrypted and stored strictly on your server. Never exposed back to the browser.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Facebook Page ID (optional — auto-detected from token)
-                    </label>
-                    <input
-                      type="text"
-                      value={pageIdInput}
-                      onChange={(e) => setPageIdInput(e.target.value)}
-                      placeholder="Leave blank to auto-detect your Page"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 focus:border-slate-400 focus:outline-none"
-                    />
-                  </div>
-
-                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={alsoConnectInstagram}
-                      onChange={(e) =>
-                        setAlsoConnectInstagram(e.target.checked)
-                      }
-                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
-                    />
-                    <span className="text-xs text-slate-700">
-                      Also auto-connect the linked{' '}
-                      <strong className="font-semibold text-slate-900">
-                        Instagram Business account
-                      </strong>{' '}
-                      from this same token (connects both channels at once).
-                    </span>
+              <form
+                onSubmit={handleConnectToken}
+                className="max-w-xl space-y-4"
+              >
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Facebook Page Access Token
                   </label>
-
-                  <button
-                    type="submit"
-                    disabled={connectingToken || !tokenInput.trim()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {connectingToken ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Verifying with Meta...
-                      </>
-                    ) : (
-                      <>
-                        <Facebook className="w-3.5 h-3.5" />
-                        Verify &amp; Connect Facebook
-                      </>
-                    )}
-                  </button>
-                </form>
-
-                {/* Quick Setup Reference */}
-                <div className="lg:col-span-5 border-t lg:border-t-0 lg:border-l border-slate-200 pt-4 lg:pt-0 lg:pl-6 space-y-3 text-xs text-slate-600">
-                  <h3 className="font-semibold text-slate-900">
-                    How to get 1 token for Facebook + Instagram
-                  </h3>
-                  <ol className="list-decimal pl-4 space-y-2 leading-relaxed">
-                    <li>
-                      Open your Meta App at{' '}
-                      <a
-                        href="https://developers.facebook.com/apps"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="underline text-slate-900"
-                      >
-                        developers.facebook.com/apps
-                      </a>{' '}
-                      → click <strong>Use cases</strong> (or <strong>Add Product</strong>) and add <strong>Messenger</strong> + <strong>Instagram</strong>.
-                    </li>
-                    <li>
-                      Open{' '}
-                      <a
-                        href="https://developers.facebook.com/tools/explorer"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="underline text-slate-900"
-                      >
-                        Graph API Explorer
-                      </a>
-                      , select your app, and add permissions:{' '}
-                      <span className="font-mono text-[11px] text-slate-800">
-                        pages_show_list, pages_messaging, pages_read_engagement, instagram_basic, instagram_manage_messages, instagram_manage_comments
-                      </span>
-                      .
-                    </li>
-                    <li>
-                      Click <strong>Generate Access Token</strong>, approve your Page + Instagram, paste it on the left, and click <strong>Verify &amp; Connect</strong>.
-                    </li>
-                  </ol>
+                  <input
+                    type="password"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder="EAA..."
+                    required
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-mono text-slate-900 focus:border-slate-400 focus:outline-none"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Encrypted and stored securely on the server for your workspace.
+                  </p>
                 </div>
-              </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Facebook Page ID (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={pageIdInput}
+                    onChange={(e) => setPageIdInput(e.target.value)}
+                    placeholder="Leave blank to auto-detect your Page"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 focus:border-slate-400 focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={alsoConnectInstagram}
+                    onChange={(e) =>
+                      setAlsoConnectInstagram(e.target.checked)
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  />
+                  <span className="text-xs text-slate-700">
+                    Also auto-connect the linked{' '}
+                    <strong className="font-semibold text-slate-900">
+                      Instagram Business account
+                    </strong>{' '}
+                    if available.
+                  </span>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={connectingToken || !tokenInput.trim()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  {connectingToken ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Verifying...
+                    </>
+                  ) : (
+                    <>
+                      <Facebook className="w-3.5 h-3.5" />
+                      Verify &amp; Connect Facebook
+                    </>
+                  )}
+                </button>
+              </form>
             ) : (
               <div className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-slate-200 rounded-xl p-4">
                   <div className="space-y-1">
                     <p className="text-xs font-semibold text-slate-900">
-                      Sign in with Facebook &amp; pick your brokerage Page
+                      Sign in with Facebook via Nango
                     </p>
                     <p className="text-xs text-slate-500">
-                      {status?.metaOAuthConfigured
-                        ? 'Meta OAuth is ready. Authorize your Page in a secure popup window.'
-                        : 'Requires META_APP_ID and META_APP_SECRET on the server. For instant setup without app review, use Direct Meta Token.'}
+                      Connect your brokerage Page in one click to sync Messenger
+                      inquiries, comments, and Lead Ads.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleStartOAuth}
-                    disabled={connectingOAuth}
-                    className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    {connectingOAuth ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Waiting for Meta...
-                      </>
-                    ) : (
-                      <>
-                        <Facebook className="w-3.5 h-3.5" />
-                        Continue with Facebook
-                      </>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={connectingNango || connectingOAuth}
+                      onClick={async () => {
+                        setConnectingNango(true);
+                        setNotice(null);
+                        try {
+                          const res = await launchNangoConnectFlow({
+                            purpose: 'channel',
+                            providerConfigKey: 'facebook',
+                          });
+                          setNotice({
+                            type: 'success',
+                            text: `Connected Facebook (${res?.connection?.accountHandle || 'via Nango'}).`,
+                          });
+                          await fetchStatus();
+                          onConnectionChange?.(true);
+                          window.dispatchEvent(
+                            new CustomEvent('atelier:nango-connections-updated')
+                          );
+                          onLogActivity({
+                            title: 'Facebook Connected via Nango',
+                            detail: `Authorized ${res?.connection?.accountHandle || 'Facebook Page'} via Nango.`,
+                            category: 'SYSTEM',
+                            channelOrTool: 'Facebook Messenger',
+                          });
+                        } catch (err: any) {
+                          setNotice({
+                            type: 'error',
+                            text:
+                              err?.message ||
+                              'Could not connect Facebook via Nango.',
+                          });
+                        } finally {
+                          setConnectingNango(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {connectingNango ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Connecting Facebook...
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="w-3.5 h-3.5" />
+                          Connect Facebook via Nango
+                        </>
+                      )}
+                    </button>
+
+                    {!status?.nangoConfigured && status?.metaOAuthConfigured && (
+                      <button
+                        type="button"
+                        onClick={handleStartOAuth}
+                        disabled={connectingOAuth || connectingNango}
+                        className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {connectingOAuth ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            Waiting for Meta...
+                          </>
+                        ) : (
+                          <>
+                            <Facebook className="w-3.5 h-3.5" />
+                            Direct Meta Login
+                          </>
+                        )}
+                      </button>
                     )}
-                  </button>
+                  </div>
                 </div>
 
                 {pendingAssets.length > 0 && (
@@ -1017,7 +1038,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                               )
                             }
                             disabled={bindingAssetId === asset.assetId}
-                            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             {bindingAssetId === asset.assetId
                               ? 'Connecting...'
@@ -1025,63 +1046,6 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                           </button>
                         </div>
                       ))}
-                    </div>
-                  </div>
-                )}
-
-                {status?.callbackUrl && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <span className="block text-[11px] font-medium text-slate-600 mb-1">
-                        OAuth Redirect URI
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          readOnly
-                          value={status.callbackUrl}
-                          className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono text-slate-700"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => copyText('fb_cb', status.callbackUrl)}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                        >
-                          {copiedKey === 'fb_cb' ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Webhook Callback URL (Verify Token:{' '}
-                        <span className="font-mono">
-                          {status.webhookVerifyToken}
-                        </span>
-                        )
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          readOnly
-                          value={status.webhookUrl}
-                          className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono text-slate-700"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => copyText('fb_wh', status.webhookUrl)}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                        >
-                          {copiedKey === 'fb_wh' ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
                     </div>
                   </div>
                 )}
@@ -1096,16 +1060,16 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
         <>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Left Column: Live Feed */}
-            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                <div className="inline-flex rounded-xl bg-slate-100 p-1 self-start">
+            <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-xl p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+                <div className="inline-flex rounded-lg bg-zinc-100 p-1 self-start">
                   <button
                     type="button"
                     onClick={() => setFeedMode('messenger')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                       feedMode === 'messenger'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                        : 'text-zinc-600 hover:text-zinc-950'
                     }`}
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
@@ -1114,10 +1078,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setFeedMode('posts')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                       feedMode === 'posts'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                        : 'text-zinc-600 hover:text-zinc-950'
                     }`}
                   >
                     <FileText className="w-3.5 h-3.5" />
@@ -1126,10 +1090,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setFeedMode('lead_ads')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                       feedMode === 'lead_ads'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                        : 'text-zinc-600 hover:text-zinc-950'
                     }`}
                   >
                     <Megaphone className="w-3.5 h-3.5" />
@@ -1137,7 +1101,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                   </button>
                 </div>
 
-                <span className="text-xs text-slate-500 tabular-nums">
+                <span className="text-xs font-mono text-zinc-500 tabular-nums">
                   {feedMode === 'messenger'
                     ? `${conversations.length} threads`
                     : feedMode === 'posts'
@@ -1384,42 +1348,42 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
             {/* Right Column: AI Reply Composer */}
             <form
               onSubmit={handleSendReply}
-              className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
+              className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-xl p-6 space-y-4"
             >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900">
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3">
+                <h3 className="text-sm font-semibold text-zinc-950">
                   {replyTarget?.kind === 'comment'
                     ? 'Reply to Page Comment'
                     : 'Messenger Reply Composer'}
                 </h3>
                 {aiModelLabel && (
-                  <span className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                  <span className="text-[11px] text-zinc-500 truncate max-w-[160px]">
                     {aiModelLabel}
                   </span>
                 )}
               </div>
 
               {replyTarget ? (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1 text-xs">
+                <div className="rounded-lg border border-zinc-200/80 bg-[#FAF9F7] p-3 space-y-1 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">
+                    <span className="font-semibold text-zinc-950">
                       To: {replyTarget.label}
                     </span>
                     <button
                       type="button"
                       onClick={() => setReplyTarget(null)}
-                      className="text-[11px] text-slate-500 hover:text-slate-900"
+                      className="text-[11px] text-zinc-500 hover:text-zinc-950 cursor-pointer"
                     >
                       Clear
                     </button>
                   </div>
-                  <p className="text-slate-600 line-clamp-2">
+                  <p className="text-zinc-600 line-clamp-2">
                     “{replyTarget.incomingText}”
                   </p>
                 </div>
               ) : (
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
                     Messenger Recipient PSID (or click Reply on any thread)
                   </label>
                   <input
@@ -1427,21 +1391,21 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                     value={manualRecipientId}
                     onChange={(e) => setManualRecipientId(e.target.value)}
                     placeholder="Select a thread on the left"
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-slate-400 focus:outline-none"
+                    className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs font-mono text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
                   />
                 </div>
               )}
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-medium text-slate-700">
+                  <label className="text-xs font-medium text-zinc-700">
                     Message
                   </label>
                   <button
                     type="button"
                     onClick={handleDraftAiReply}
                     disabled={draftingAi}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700 hover:text-zinc-950 cursor-pointer"
                   >
                     {draftingAi ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1456,13 +1420,13 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   placeholder="Write your reply or click Draft with AI to match active listings..."
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-900 focus:border-slate-400 focus:outline-none resize-none"
+                  className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2.5 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none resize-none"
                 />
               </div>
 
               {sendNotice && (
                 <div
-                  className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                  className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
                     sendNotice.type === 'success'
                       ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
                       : 'border-rose-200 bg-rose-50/70 text-rose-900'
@@ -1480,7 +1444,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
               <button
                 type="submit"
                 disabled={sendingReply || !replyText.trim()}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
               >
                 {sendingReply ? (
                   <>
@@ -1500,13 +1464,13 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
           </div>
 
           {/* Automation Settings */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+          <div className="bg-white border border-zinc-200/80 rounded-xl p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900">
+                <h3 className="text-sm font-semibold text-zinc-950">
                   Facebook AI Automation Preferences
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-zinc-500 mt-0.5">
                   Configure how the brokerage assistant qualifies Messenger inquiries, comments, and Lead Ads.
                 </p>
               </div>
@@ -1514,7 +1478,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                 type="button"
                 onClick={handleSaveSettings}
                 disabled={savingSettings}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
               >
                 {savingSettings ? 'Saving...' : 'Save Preferences'}
               </button>
@@ -1526,10 +1490,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                   type="checkbox"
                   checked={autoReplyMessenger}
                   onChange={(e) => setAutoReplyMessenger(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-zinc-950"
                 />
-                <span className="text-xs text-slate-700">
-                  <strong className="block font-medium text-slate-900">
+                <span className="text-xs text-zinc-600">
+                  <strong className="block font-medium text-zinc-900">
                     Auto-reply Messenger DMs
                   </strong>
                   Reply to new buyer inquiries with matched listings.
@@ -1541,10 +1505,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                   type="checkbox"
                   checked={autoReplyComments}
                   onChange={(e) => setAutoReplyComments(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-zinc-950"
                 />
-                <span className="text-xs text-slate-700">
-                  <strong className="block font-medium text-slate-900">
+                <span className="text-xs text-zinc-600">
+                  <strong className="block font-medium text-zinc-900">
                     Auto-reply Page comments
                   </strong>
                   Acknowledge listing comments and invite to Messenger.
@@ -1556,10 +1520,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                   type="checkbox"
                   checked={autoCaptureLeadAds}
                   onChange={(e) => setAutoCaptureLeadAds(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-zinc-950"
                 />
-                <span className="text-xs text-slate-700">
-                  <strong className="block font-medium text-slate-900">
+                <span className="text-xs text-zinc-600">
+                  <strong className="block font-medium text-zinc-900">
                     Capture Meta Lead Ads
                   </strong>
                   Route new Lead Form submissions directly to CRM.
@@ -1568,7 +1532,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Brokerage AI Tone &amp; Instructions
               </label>
               <textarea
@@ -1576,7 +1540,7 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                 value={assistantPrompt}
                 onChange={(e) => setAssistantPrompt(e.target.value)}
                 placeholder="e.g., Always ask for target neighborhood, budget, and preferred showing day before sharing brochure links."
-                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-slate-400 focus:outline-none resize-none"
+                className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none resize-none"
               />
             </div>
           </div>

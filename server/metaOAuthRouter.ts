@@ -368,11 +368,42 @@ export function registerMetaOAuthAndWebhookRoutes(
     }
 
     const scopeMap: Record<'whatsapp' | 'instagram' | 'facebook', string> = {
-      whatsapp: 'whatsapp_business_management,whatsapp_business_messaging,business_management',
+      whatsapp:
+        String(
+          getTenantSecretPlain('admin_default', 'META_WHATSAPP_SCOPES') ||
+            process.env.META_WHATSAPP_SCOPES ||
+            'whatsapp_business_management,whatsapp_business_messaging,business_management'
+        ).trim(),
       instagram:
-        'instagram_basic,instagram_manage_messages,instagram_manage_comments,pages_show_list,pages_read_engagement,pages_manage_metadata,business_management',
+        String(
+          getTenantSecretPlain('admin_default', 'META_INSTAGRAM_SCOPES') ||
+            process.env.META_INSTAGRAM_SCOPES ||
+            'instagram_basic,instagram_manage_messages,instagram_manage_comments,pages_show_list,pages_read_engagement,pages_manage_metadata,business_management'
+        ).trim(),
       facebook:
-        'pages_show_list,pages_read_engagement,pages_manage_metadata,pages_manage_ads,leads_retrieval,pages_messaging',
+        String(
+          getTenantSecretPlain('admin_default', 'META_FACEBOOK_SCOPES') ||
+            process.env.META_FACEBOOK_SCOPES ||
+            'pages_show_list,pages_read_engagement,pages_manage_metadata,pages_manage_ads,leads_retrieval,pages_messaging'
+        ).trim(),
+    };
+
+    const configIdMap: Record<'whatsapp' | 'instagram' | 'facebook', string> = {
+      whatsapp: String(
+        getTenantSecretPlain('admin_default', 'META_WHATSAPP_CONFIG_ID') ||
+          process.env.META_WHATSAPP_CONFIG_ID ||
+          ''
+      ).trim(),
+      instagram: String(
+        getTenantSecretPlain('admin_default', 'META_INSTAGRAM_CONFIG_ID') ||
+          process.env.META_INSTAGRAM_CONFIG_ID ||
+          ''
+      ).trim(),
+      facebook: String(
+        getTenantSecretPlain('admin_default', 'META_FACEBOOK_CONFIG_ID') ||
+          process.env.META_FACEBOOK_CONFIG_ID ||
+          ''
+      ).trim(),
     };
 
     const { state, nonce } = createBrowserBoundMetaState({
@@ -393,9 +424,14 @@ export function registerMetaOAuthAndWebhookRoutes(
       client_id: appId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope: scopeMap[channel],
       state,
     });
+    if (configIdMap[channel]) {
+      params.set('config_id', configIdMap[channel]);
+      params.set('override_default_response_type', 'true');
+    } else {
+      params.set('scope', scopeMap[channel]);
+    }
 
     return res.json({
       ok: true,

@@ -24,7 +24,11 @@ import {
   hashPassword,
   verifyPassword,
   getTenantIsolationSummary,
+  FULL_CLIENT_PERMISSIONS,
+  normalizeClientPermissions,
+  type ClientPermissions,
 } from './server/tenantStore';
+import { sendUniversalEmailMessage } from './server/universalEmailService';
 import {
   getN8nEngineDashboardData,
   syncPrebuiltWorkflowsToN8n,
@@ -35,10 +39,37 @@ import {
 } from './server/n8nPrebuiltEngine';
 import { registerMetaOAuthAndWebhookRoutes } from './server/metaOAuthRouter';
 import { registerZorchaInstagramRoutes } from './server/zorchaRouter';
-import { registerLeadIntakeAndWhatsAppRoutes } from './server/leadIntakeWhatsappRouter';
+import {
+  registerLeadIntakeAndWhatsAppRoutes,
+  ensureAllPairedWhatsAppSessionsAtBoot,
+} from './server/leadIntakeWhatsappRouter';
 import { registerInstagramChannelRoutes } from './server/instagramChannelRouter';
 import { registerFacebookChannelRoutes } from './server/facebookChannelRouter';
+import {
+  registerAutopilotRoutes,
+  startAutopilotDaemon,
+  syncTenantAutopilot,
+} from './server/autopilotEngine';
+import {
+  registerVoiceNegotiationRoutes,
+  triggerAutonomousOutboundCall,
+} from './server/voiceNegotiationRouter';
 import { registerPublicLegalPages } from './server/publicLegalPagesRouter';
+import {
+  registerNangoRoutes,
+  getNangoSecretKey,
+  getTenantNangoEmailConnection,
+  sendEmailViaNangoProxy,
+} from './server/nangoRouter';
+import {
+  getOrCreateNangoMcpContext,
+  executeNangoMcpToolCall,
+  NangoMcpToolSummary,
+} from './server/nangoAgentEngine';
+import {
+  getResolvedAppUrl,
+  isAllowedRequestOrigin,
+} from './server/oauthHelpers';
 
 const PORT = 3000;
 const VAULT_DIR = path.join(process.cwd(), '.vault');
@@ -54,6 +85,7 @@ export type SupportedLlmProvider =
   | 'deepseek'
   | 'glm'
   | 'gemini'
+  | 'nvidia'
   | 'custom';
 
 function getCipherKey(): Buffer {
@@ -391,6 +423,7 @@ const PROVIDER_DEFAULT_ENDPOINTS: Record<string, string> = {
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   deepseek: 'https://api.deepseek.com/chat/completions',
   glm: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+  nvidia: 'https://integrate.api.nvidia.com/v1/chat/completions',
 };
 
 const PROVIDER_FALLBACK_MODELS: Record<SupportedLlmProvider, string[]> = {
@@ -410,7 +443,13 @@ const PROVIDER_FALLBACK_MODELS: Record<SupportedLlmProvider, string[]> = {
   ],
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
   glm: ['glm-4-flash', 'glm-4-plus', 'glm-4'],
-  gemini: ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3-flash-preview'],
+  gemini: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+  nvidia: [
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
+    'google/gemma-3-12b-it',
+    'qwen/qwen4-35b-a3b',
+    'z-ai/glm-5.3-flash',
+  ],
   custom: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-sonnet'],
 };
 
@@ -428,19 +467,39 @@ function resolveProviderAndModels(
   let resolvedBaseUrl = customBaseUrl;
   const trimmedKey = (apiKey || '').trim();
 
-  if (trimmedKey.startsWith('gsk_')) {
+  if (trimmedKey.startsWith('nvapi-')) {
+    provider = 'nvidia';
+    resolvedBaseUrl = '';
+  } else if (trimmedKey.startsWith('gsk_')) {
     provider = 'groq';
+    resolvedBaseUrl = '';
   } else if (trimmedKey.startsWith('sk-ant-')) {
     provider = 'anthropic';
+    resolvedBaseUrl = '';
   } else if (trimmedKey.startsWith('xai-')) {
     provider = 'xai';
+    resolvedBaseUrl = '';
   } else if (trimmedKey.startsWith('AIza')) {
     provider = 'gemini';
+    resolvedBaseUrl = '';
   } else if (trimmedKey.startsWith('sk-or-')) {
     provider = 'custom';
-    if (!resolvedBaseUrl) {
-      resolvedBaseUrl = 'https://openrouter.ai/api/v1';
-    }
+    resolvedBaseUrl = 'https://openrouter.ai/api/v1';
+  } else if (trimmedKey.startsWith('fw_')) {
+    provider = 'custom';
+    resolvedBaseUrl = 'https://api.fireworks.ai/inference/v1';
+  } else if (trimmedKey.startsWith('pplx-')) {
+    provider = 'custom';
+    resolvedBaseUrl = 'https://api.perplexity.ai';
+  } else if (trimmedKey.startsWith('csk-')) {
+    provider = 'custom';
+    resolvedBaseUrl = 'https://api.cerebras.ai/v1';
+  } else if (trimmedKey.startsWith('hf_')) {
+    provider = 'custom';
+    resolvedBaseUrl = 'https://router.huggingface.co/v1';
+  } else if (trimmedKey.startsWith('tgp_v1_')) {
+    provider = 'custom';
+    resolvedBaseUrl = 'https://api.together.xyz/v1';
   } else if (
     (trimmedKey.startsWith('sk-proj-') || trimmedKey.startsWith('sk-')) &&
     provider === 'groq'
@@ -464,6 +523,7 @@ function resolveProviderAndModels(
   const isGemini = cleanModel.startsWith('gemini-');
   const isDeepseek = cleanModel.startsWith('deepseek-');
   const isGlm = cleanModel.startsWith('glm-');
+  const isNamespacedModel = cleanModel.includes('/');
 
   let primaryModel = cleanModel;
   if (provider === 'openai' && !isGpt) primaryModel = 'gpt-4o-mini';
@@ -472,9 +532,18 @@ function resolveProviderAndModels(
   if (provider === 'anthropic' && !isClaude)
     primaryModel = 'claude-3-5-sonnet-latest';
   if (provider === 'xai' && !isGrok) primaryModel = 'grok-2-latest';
-  if (provider === 'gemini' && !isGemini) primaryModel = 'gemini-2.5-flash';
+  if (
+    provider === 'gemini' &&
+    (!isGemini ||
+      primaryModel === 'gemini-2.5-flash' ||
+      primaryModel === 'gemini-3-flash-preview')
+  ) {
+    primaryModel = 'gemini-3.5-flash-lite';
+  }
   if (provider === 'deepseek' && !isDeepseek) primaryModel = 'deepseek-chat';
   if (provider === 'glm' && !isGlm) primaryModel = 'glm-4-flash';
+  if (provider === 'nvidia' && !isNamespacedModel)
+    primaryModel = 'nvidia/nemotron-3.5-lightning-30b-a3b';
   if (provider === 'openai' && isLlamaOrMixtral) primaryModel = 'gpt-4o-mini';
 
   const modelsToTry = Array.from(
@@ -502,12 +571,34 @@ function extractJsonObject(rawText: string): any {
   }
 }
 
+async function withPromiseTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function callGeminiWithUserKey(
   apiKey: string,
   model: string,
   systemInstruction: string,
   userPrompt: string,
-  geminiSchema?: any
+  geminiSchema?: any,
+  timeoutMs = 11000
 ): Promise<any> {
   const ai = new GoogleGenAI({
     apiKey,
@@ -517,23 +608,64 @@ async function callGeminiWithUserKey(
       },
     },
   });
-  const response = await ai.models.generateContent({
-    model: model.startsWith('gemini-') ? model : 'gemini-4-hydrogen',
-    contents: `${systemInstruction}\n\n${userPrompt}`,
-    config: geminiSchema
-      ? {
-          responseMimeType: 'application/json',
-          responseSchema: geminiSchema,
-        }
-      : {
-          responseMimeType: 'application/json',
-        },
-  });
-  return extractJsonObject(response.text || '{}');
+  const targetModel =
+    model === 'gemini-2.5-flash' || model === 'gemini-3-flash-preview'
+      ? 'gemini-3.5-flash-lite'
+      : model.startsWith('gemini-')
+      ? model
+      : 'gemini-3.5-flash-lite';
+
+  try {
+    const interaction: any = await withPromiseTimeout(
+      ai.interactions.create({
+        model: targetModel,
+        system_instruction: systemInstruction,
+        input: userPrompt,
+        store: false,
+        ...(targetModel === 'gemini-3.5-flash-lite'
+          ? { generation_config: { thinking_level: 'minimal' as const } }
+          : targetModel === 'gemini-4-hydrogen'
+          ? { generation_config: { thinking_level: 'low' as const } }
+          : {}),
+        response_format: geminiSchema
+          ? { type: 'text', mime_type: 'application/json', schema: geminiSchema }
+          : { type: 'text', mime_type: 'application/json' },
+      } as any),
+      timeoutMs,
+      `Gemini (${targetModel})`
+    );
+    const outText =
+      interaction?.output_text ||
+      (Array.isArray(interaction?.outputs)
+        ? interaction.outputs.find((o: any) => o?.type === 'text')?.text
+        : '') ||
+      '{}';
+    return extractJsonObject(String(outText));
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('timed out')) throw err;
+    const response = await withPromiseTimeout(
+      ai.models.generateContent({
+        model: targetModel,
+        contents: `${systemInstruction}\n\n${userPrompt}`,
+        config: geminiSchema
+          ? {
+              responseMimeType: 'application/json',
+              responseSchema: geminiSchema,
+            }
+          : {
+              responseMimeType: 'application/json',
+            },
+      }),
+      timeoutMs,
+      `Gemini fallback (${targetModel})`
+    );
+    return extractJsonObject(response.text || '{}');
+  }
 }
 
 /**
- * Calls the user's configured BYOK API Key, or falls back to process.env.GEMINI_API_KEY ('gemini-4-hydrogen') if available.
+ * Calls the user's configured BYOK API Key, or falls back to process.env.GEMINI_API_KEY ('gemini-3.5-flash-lite') if available.
  */
 async function callUniversalLlmJson(params: {
   provider: SupportedLlmProvider;
@@ -543,6 +675,7 @@ async function callUniversalLlmJson(params: {
   systemInstruction: string;
   userPrompt: string;
   geminiSchema?: any;
+  timeoutMs?: number;
 }): Promise<{ data: any; usedProvider: string; usedModel: string }> {
   const {
     provider: requestedProvider,
@@ -552,6 +685,7 @@ async function callUniversalLlmJson(params: {
     systemInstruction,
     userPrompt,
     geminiSchema,
+    timeoutMs = 12000,
   } = params;
 
   const trimmedKey = (apiKey || '').trim();
@@ -561,15 +695,16 @@ async function callUniversalLlmJson(params: {
     if (envGeminiKey) {
       const data = await callGeminiWithUserKey(
         envGeminiKey,
-        'gemini-4-hydrogen',
+        'gemini-3.5-flash-lite',
         systemInstruction,
         userPrompt,
-        geminiSchema
+        geminiSchema,
+        timeoutMs
       );
       return {
         data,
         usedProvider: 'GEMINI',
-        usedModel: 'gemini-4-hydrogen',
+        usedModel: 'gemini-3.5-flash-lite',
       };
     }
     throw new Error(
@@ -594,7 +729,8 @@ async function callUniversalLlmJson(params: {
           candidateModel,
           systemInstruction,
           userPrompt,
-          geminiSchema
+          geminiSchema,
+          timeoutMs
         );
         return { data, usedProvider: 'GEMINI', usedModel: candidateModel };
       } catch (err: any) {
@@ -622,6 +758,7 @@ async function callUniversalLlmJson(params: {
             system: `${systemInstruction}\nCRITICAL: Respond ONLY with a valid JSON object. Do not wrap in markdown.`,
             messages: [{ role: 'user', content: userPrompt }],
           }),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const json = await resp.json().catch(() => ({}));
         if (!resp.ok) {
@@ -673,6 +810,7 @@ async function callUniversalLlmJson(params: {
           ],
           temperature: 0.3,
         }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       const json = await resp.json().catch(() => ({}));
@@ -762,6 +900,61 @@ async function startServer() {
         receivedKeys: entry.receivedKeys,
         expectedKeys: entry.expectedKeys,
       });
+    },
+  });
+
+  // Enforce strict authenticated ADMIN session across all /api/admin/* routes
+  app.use('/api/admin', (req, res, next) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.authenticated !== true || tenant.role !== 'ADMIN') {
+      return res.status(403).json({
+        ok: false,
+        error: 'Authenticated Admin session required.',
+      });
+    }
+    next();
+  });
+
+  // Register Nango 1-Click OAuth & 3rd-Party Integrations Router (/auth/callback + /api/nango/*)
+  registerNangoRoutes(app, {
+    loadB2BPortalState,
+    onWebhookHealthLog: (entry) => {
+      recordWebhookDiagnosticEvent({
+        direction: entry.direction,
+        channelId: entry.channelId,
+        endpointPath: entry.endpointPath,
+        httpStatus: entry.httpStatus,
+        status: entry.status === 'VERIFIED' ? 'SUCCESS' : 'AUTH_ERROR',
+        summary: entry.summary,
+        errorReason: entry.errorReason,
+        rawPayload: entry.payloadPreview,
+      });
+    },
+    onNangoSyncEvent: (ev) => {
+      void syncTenantAutopilot(
+        ev.tenantId,
+        {
+          callLlmJson: (params) =>
+            callUniversalLlmJson({
+              provider: params.provider as SupportedLlmProvider,
+              model: params.model,
+              apiKey: params.apiKey,
+              customBaseUrl: params.customBaseUrl,
+              systemInstruction: params.systemInstruction,
+              userPrompt: params.userPrompt,
+            }),
+          getLegacyAdminLlm: () => {
+            const legacy = loadVault();
+            return {
+              provider: legacy.llmProvider || 'openai',
+              model: legacy.llmModel || 'gpt-4o-mini',
+              baseUrl: legacy.llmBaseUrl || '',
+              apiKey: getSecretPlain('CUSTOM_LLM_API_KEY'),
+            };
+          },
+        },
+        false
+      );
     },
   });
 
@@ -1301,15 +1494,49 @@ async function startServer() {
       });
     }
 
+    const tenant = resolveRequestTenant(req);
+    const nangoEmailConn = getTenantNangoEmailConnection(tenant.tenantId);
+
     const activeProvider = (
       providerOverride ||
       getSecretPlain('EMAIL_ACTIVE_PROVIDER') ||
-      (getSecretPlain('RESEND_API_KEY')
+      (nangoEmailConn
+        ? 'nango'
+        : getSecretPlain('RESEND_API_KEY')
         ? 'resend'
         : getSecretPlain('BREVO_API_KEY')
         ? 'brevo'
         : 'smtp')
     ).toLowerCase();
+
+    if (activeProvider === 'nango' && nangoEmailConn) {
+      const sentNango = await sendEmailViaNangoProxy(tenant.tenantId, {
+        to: to.trim(),
+        subject: subject || 'Message from Atelier Estate',
+        body: body || '',
+      });
+      if (sentNango.ok) {
+        return res.json({
+          ok: true,
+          provider: sentNango.provider || 'Gmail / Outlook via Nango',
+          id: sentNango.id || `nango-${Date.now()}`,
+          from: sentNango.from || nangoEmailConn.accountHandle,
+          to: to.trim(),
+          accepted: [to.trim()],
+        });
+      }
+      // If Nango send failed transiently and no other provider exists, report clearly
+      if (
+        !getSecretPlain('RESEND_API_KEY') &&
+        !getSecretPlain('BREVO_API_KEY') &&
+        !(getSecretPlain('GMAIL_SMTP_USER') && getSecretPlain('GMAIL_SMTP_APP_PASSWORD'))
+      ) {
+        return res.status(400).json({
+          ok: false,
+          error: sentNango.error || 'Could not send email via Nango.',
+        });
+      }
+    }
 
     // 1. Send via Resend HTTPS API (https://api.resend.com/emails)
     if (activeProvider === 'resend') {
@@ -2301,10 +2528,90 @@ async function startServer() {
       expectedKeys,
     });
 
+    // Directly email website enquiries to the admin mailbox
+    if (inferredChannel === 'website_leads') {
+      const portalState = loadB2BPortalState();
+      if (portalState.settings.autoEmailWebLeads !== false) {
+        const adminTargetEmail =
+          portalState.settings.notificationEmail ||
+          getSecretPlain('RESEND_FROM_EMAIL') ||
+          getSecretPlain('BREVO_FROM_EMAIL') ||
+          getSecretPlain('GMAIL_SMTP_USER') ||
+          'khushi4762@gmail.com';
+        void dispatchInternalEmailNotification(
+          adminTargetEmail,
+          `New Website Enquiry: ${newLead.name} (${newLead.propertyInterest})`,
+          `A new website enquiry was received and added to your CRM.\n\n` +
+            `Name: ${newLead.name}\n` +
+            `Email: ${newLead.email}\n` +
+            `Phone / WhatsApp: ${newLead.phone}\n` +
+            `Property Interest: ${newLead.propertyInterest}\n` +
+            `Budget: ${newLead.budget}\n` +
+            `Source: ${newLead.source}\n` +
+            `Received At: ${newLead.receivedAtIso}\n\n` +
+            `Message / Notes:\n${newLead.notes}\n`,
+          newLead.email && newLead.email.includes('@') ? newLead.email : undefined
+        );
+      }
+    }
+
+    // Optional autonomous AI buyer qualification call if autoDialNewLeads is enabled
+    const targetTenantId = String(
+      req.query?.tenantId || rawBody.tenantId || 'admin_default'
+    )
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_') || 'admin_default';
+    const tenantVault = loadTenantVault(targetTenantId) as any;
+    const voicePlaybook = tenantVault?.configs?.voice_negotiation_playbook;
+    if (
+      voicePlaybook?.autoDialNewLeads === true &&
+      newLead.phone &&
+      newLead.phone !== 'Not provided'
+    ) {
+      const envUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+        .split(',')[0]
+        .trim();
+      const host = String(
+        req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000'
+      )
+        .split(',')[0]
+        .trim();
+      const baseUrl =
+        envUrl && envUrl.startsWith('http') && !envUrl.includes('MY_APP_URL')
+          ? envUrl
+          : `${proto}://${host}`;
+
+      void triggerAutonomousOutboundCall({
+        tenantId: targetTenantId,
+        baseUrl,
+        lead: newLead,
+        property: {
+          title: newLead.propertyInterest,
+          price: newLead.budget,
+        },
+        triggerSource: `Auto-Dial (${sourceDisplay})`,
+      }).then((dialResult) => {
+        recordWebhookDiagnosticEvent({
+          direction: 'OUTBOUND',
+          channelId: dialResult.call?.callMode === 'Telnyx Phone' ? 'telnyx' : 'voice_qualifier',
+          endpointPath: 'AUTO_DIAL_TRIGGER',
+          httpStatus: dialResult.ok ? 200 : 400,
+          status: dialResult.ok ? 'SUCCESS' : 'PAYLOAD_ERROR',
+          summary: dialResult.ok
+            ? `Auto-dialed ${newLead.name} (${newLead.phone}) via ${dialResult.call?.callMode}`
+            : `Auto-dial skipped for ${newLead.name}: ${dialResult.error}`,
+          errorReason: dialResult.ok ? undefined : dialResult.error,
+        });
+      });
+    }
+
     return res.json({
       ok: true,
       lead: newLead,
       endpointPath,
+      autoDialQueued: Boolean(voicePlaybook?.autoDialNewLeads === true),
       message: `Lead "${newLead.name}" captured via ${endpointPath} and routed to AI Lead Manager Marcus Thorne.`,
     });
   };
@@ -2695,7 +3002,7 @@ async function startServer() {
     const isNonChatModel = (id: string) => {
       const lower = id.toLowerCase();
       return (
-        lower.includes('embedding') ||
+        lower.includes('embed') ||
         lower.includes('whisper') ||
         lower.includes('tts') ||
         lower.includes('dall-e') ||
@@ -2709,7 +3016,17 @@ async function startServer() {
         lower.includes('transcribe') ||
         lower.includes('aqa') ||
         lower.includes('imagen') ||
-        lower.includes('veo')
+        lower.includes('veo') ||
+        lower.includes('nvclip') ||
+        lower.includes('detector') ||
+        lower.includes('gliner') ||
+        lower.includes('-pii') ||
+        lower.includes('starcoder') ||
+        lower.includes('decider') ||
+        lower.includes('calibration') ||
+        lower.includes('rerank') ||
+        lower.includes('retriever') ||
+        lower.includes('translate')
       );
     };
 
@@ -2826,6 +3143,226 @@ async function startServer() {
       }
     }
 
+    async function probeOpenRouterWithAuth(key: string): Promise<{
+      provider: SupportedLlmProvider;
+      providerName: string;
+      models: string[];
+      resolvedBaseUrl: string;
+    } | null> {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const authResp = await fetch('https://openrouter.ai/api/v1/auth/key', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${key}` },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!authResp.ok) return null;
+        const modelsRes = await probeOpenAiCompatibleModels(
+          'custom',
+          'OpenRouter',
+          'https://openrouter.ai/api/v1/models',
+          key
+        );
+        if (!modelsRes) return null;
+        return {
+          ...modelsRes,
+          resolvedBaseUrl: 'https://openrouter.ai/api/v1',
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    async function probeNvidiaModels(key: string): Promise<{
+      provider: SupportedLlmProvider;
+      providerName: string;
+      models: string[];
+    } | null> {
+      try {
+        const modelsRes = await probeOpenAiCompatibleModels(
+          'nvidia',
+          'NVIDIA NIM',
+          'https://integrate.api.nvidia.com/v1/models',
+          key
+        );
+        const candidateModels =
+          modelsRes?.models && modelsRes.models.length > 0
+            ? modelsRes.models
+            : PROVIDER_FALLBACK_MODELS.nvidia;
+
+        const probeCandidates = [
+          candidateModels.find((m) => m.includes('nemotron-3.5-lightning')),
+          candidateModels.find((m) => m.includes('gemma-3-12b-it')),
+          candidateModels.find((m) => m.includes('gemma-3-4b-it')),
+          candidateModels.find((m) => m.includes('qwen')),
+          candidateModels[0],
+        ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
+
+        let authenticated = false;
+        for (const probeModel of probeCandidates.slice(0, 2)) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 7000);
+          try {
+            const authCheck = await fetch(
+              'https://integrate.api.nvidia.com/v1/chat/completions',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${key}`,
+                },
+                body: JSON.stringify({
+                  model: probeModel,
+                  messages: [{ role: 'user', content: 'ok' }],
+                  max_tokens: 1,
+                }),
+                signal: controller.signal,
+              }
+            );
+            clearTimeout(timer);
+            if (authCheck.status === 401 || authCheck.status === 403) {
+              return null;
+            }
+            if (authCheck.ok || authCheck.status === 429) {
+              authenticated = true;
+              break;
+            }
+          } catch {
+            clearTimeout(timer);
+          }
+        }
+
+        if (!authenticated) {
+          return null;
+        }
+
+        return {
+          provider: 'nvidia',
+          providerName: 'NVIDIA NIM',
+          models: candidateModels,
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    async function probePerplexityKey(key: string): Promise<{
+      provider: SupportedLlmProvider;
+      providerName: string;
+      models: string[];
+      resolvedBaseUrl: string;
+    } | null> {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6500);
+        const resp = await fetch('https://api.perplexity.ai/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${key}`,
+          },
+          body: JSON.stringify({
+            model: 'sonar',
+            messages: [{ role: 'user', content: 'hi' }],
+            max_tokens: 1,
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok) return null;
+        return {
+          provider: 'custom',
+          providerName: 'Perplexity Sonar',
+          models: ['sonar', 'sonar-pro', 'sonar-reasoning', 'sonar-reasoning-pro'],
+          resolvedBaseUrl: 'https://api.perplexity.ai',
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    async function probeHuggingFaceWithAuth(key: string): Promise<{
+      provider: SupportedLlmProvider;
+      providerName: string;
+      models: string[];
+      resolvedBaseUrl: string;
+    } | null> {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const whoResp = await fetch('https://huggingface.co/api/whoami-v2', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${key}` },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!whoResp.ok) return null;
+        const modelsRes = await probeOpenAiCompatibleModels(
+          'custom',
+          'Hugging Face',
+          'https://router.huggingface.co/v1/models',
+          key
+        );
+        if (!modelsRes) return null;
+        return {
+          ...modelsRes,
+          resolvedBaseUrl: 'https://router.huggingface.co/v1',
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    async function probeSambaNovaWithAuth(key: string): Promise<{
+      provider: SupportedLlmProvider;
+      providerName: string;
+      models: string[];
+      resolvedBaseUrl: string;
+    } | null> {
+      try {
+        const modelsRes = await probeOpenAiCompatibleModels(
+          'custom',
+          'SambaNova',
+          'https://api.sambanova.ai/v1/models',
+          key
+        );
+        if (!modelsRes || modelsRes.models.length === 0) return null;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6500);
+        const authCheck = await fetch(
+          'https://api.sambanova.ai/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${key}`,
+            },
+            body: JSON.stringify({
+              model: modelsRes.models[0],
+              messages: [{ role: 'user', content: 'ok' }],
+              max_tokens: 1,
+            }),
+            signal: controller.signal,
+          }
+        );
+        clearTimeout(timer);
+        if (authCheck.status === 401 || authCheck.status === 403) {
+          return null;
+        }
+        if (!authCheck.ok && authCheck.status !== 429) {
+          return null;
+        }
+        return {
+          ...modelsRes,
+          resolvedBaseUrl: 'https://api.sambanova.ai/v1',
+        };
+      } catch {
+        return null;
+      }
+    }
+
     try {
       let result: {
         provider: SupportedLlmProvider;
@@ -2834,91 +3371,143 @@ async function startServer() {
         resolvedBaseUrl?: string;
       } | null = null;
 
-      if (customBaseUrl && customBaseUrl.trim().startsWith('http')) {
+      // 1. Prioritize explicit API key prefixes BEFORE any stale customBaseUrl or fallback
+      let hasKnownPrefix = true;
+      if (trimmedKey.startsWith('nvapi-')) {
+        result = await probeNvidiaModels(trimmedKey);
+      } else if (trimmedKey.startsWith('gsk_')) {
+        result = await probeOpenAiCompatibleModels(
+          'groq',
+          'Groq (LPU Cloud)',
+          'https://api.groq.com/openai/v1/models',
+          trimmedKey
+        );
+      } else if (trimmedKey.startsWith('sk-ant-')) {
+        result = await probeAnthropicModels(trimmedKey);
+      } else if (trimmedKey.startsWith('xai-')) {
+        result = await probeOpenAiCompatibleModels(
+          'xai',
+          'Grok (xAI)',
+          'https://api.x.ai/v1/models',
+          trimmedKey
+        );
+      } else if (trimmedKey.startsWith('AIza')) {
+        result = await probeGeminiModels(trimmedKey);
+      } else if (trimmedKey.startsWith('sk-or-')) {
+        result = await probeOpenRouterWithAuth(trimmedKey);
+      } else if (trimmedKey.startsWith('fw_')) {
+        const fwRes = await probeOpenAiCompatibleModels(
+          'custom',
+          'Fireworks AI',
+          'https://api.fireworks.ai/inference/v1/models',
+          trimmedKey
+        );
+        if (fwRes) {
+          result = { ...fwRes, resolvedBaseUrl: 'https://api.fireworks.ai/inference/v1' };
+        }
+      } else if (trimmedKey.startsWith('csk-')) {
+        const csRes = await probeOpenAiCompatibleModels(
+          'custom',
+          'Cerebras',
+          'https://api.cerebras.ai/v1/models',
+          trimmedKey
+        );
+        if (csRes) {
+          result = { ...csRes, resolvedBaseUrl: 'https://api.cerebras.ai/v1' };
+        }
+      } else if (trimmedKey.startsWith('tgp_v1_')) {
+        const tgRes = await probeOpenAiCompatibleModels(
+          'custom',
+          'Together AI',
+          'https://api.together.xyz/v1/models',
+          trimmedKey
+        );
+        if (tgRes) {
+          result = { ...tgRes, resolvedBaseUrl: 'https://api.together.xyz/v1' };
+        }
+      } else if (trimmedKey.startsWith('hf_')) {
+        result = await probeHuggingFaceWithAuth(trimmedKey);
+      } else if (trimmedKey.startsWith('pplx-')) {
+        result = await probePerplexityKey(trimmedKey);
+      } else {
+        hasKnownPrefix = false;
+      }
+
+      // 2. Check customBaseUrl only when no deterministic prefix matched
+      if (!hasKnownPrefix && !result && customBaseUrl && customBaseUrl.trim().startsWith('http')) {
         const cleanBase = customBaseUrl
           .trim()
           .replace(/\/chat\/completions\/?$/, '')
           .replace(/\/+$/, '');
-        const customRes = await probeOpenAiCompatibleModels(
-          'custom',
-          'Custom OpenAI-Compatible Provider',
-          `${cleanBase}/models`,
-          trimmedKey
-        );
-        if (customRes) {
-          result = { ...customRes, resolvedBaseUrl: cleanBase };
-        }
-      }
-
-      if (!result) {
-        if (trimmedKey.startsWith('gsk_')) {
-          result = await probeOpenAiCompatibleModels(
-            'groq',
-            'Groq (LPU Cloud)',
-            'https://api.groq.com/openai/v1/models',
-            trimmedKey
-          );
-        } else if (trimmedKey.startsWith('sk-ant-')) {
-          result = await probeAnthropicModels(trimmedKey);
-        } else if (trimmedKey.startsWith('xai-')) {
-          result = await probeOpenAiCompatibleModels(
-            'xai',
-            'Grok (xAI)',
-            'https://api.x.ai/v1/models',
-            trimmedKey
-          );
-        } else if (trimmedKey.startsWith('AIza')) {
-          result = await probeGeminiModels(trimmedKey);
-        } else if (trimmedKey.startsWith('sk-or-')) {
-          const orRes = await probeOpenAiCompatibleModels(
+        if (cleanBase.includes('openrouter.ai')) {
+          result = await probeOpenRouterWithAuth(trimmedKey);
+        } else if (cleanBase.includes('sambanova.ai')) {
+          result = await probeSambaNovaWithAuth(trimmedKey);
+        } else if (cleanBase.includes('huggingface.co')) {
+          result = await probeHuggingFaceWithAuth(trimmedKey);
+        } else if (cleanBase.includes('nvidia.com')) {
+          result = await probeNvidiaModels(trimmedKey);
+        } else {
+          const customRes = await probeOpenAiCompatibleModels(
             'custom',
-            'OpenRouter',
-            'https://openrouter.ai/api/v1/models',
+            'Custom OpenAI-Compatible Provider',
+            `${cleanBase}/models`,
             trimmedKey
           );
-          if (orRes) {
-            result = {
-              ...orRes,
-              resolvedBaseUrl: 'https://openrouter.ai/api/v1',
-            };
+          if (customRes) {
+            // Confirm /models is not an unauthenticated public catalog
+            const publicCheck = await fetch(`${cleanBase}/models`).catch(() => null);
+            if (publicCheck && publicCheck.ok) {
+              const authPing = await fetch(`${cleanBase}/chat/completions`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${trimmedKey}`,
+                },
+                body: JSON.stringify({
+                  model: customRes.models[0],
+                  messages: [{ role: 'user', content: 'ok' }],
+                  max_tokens: 1,
+                }),
+              }).catch(() => null);
+              if (authPing && (authPing.ok || authPing.status === 429)) {
+                result = { ...customRes, resolvedBaseUrl: cleanBase };
+              }
+            } else {
+              result = { ...customRes, resolvedBaseUrl: cleanBase };
+            }
           }
         }
       }
 
-      if (!result) {
+      // 3. Universal multi-provider auto-detection across all major endpoints (only if key has no known deterministic prefix)
+      if (!hasKnownPrefix && !result) {
+        const withBase = async (
+          providerId: SupportedLlmProvider,
+          label: string,
+          modelsUrl: string,
+          baseUrl?: string
+        ) => {
+          const r = await probeOpenAiCompatibleModels(providerId, label, modelsUrl, trimmedKey);
+          return r ? { ...r, resolvedBaseUrl: baseUrl || '' } : null;
+        };
+
         const probes = await Promise.all([
-          probeOpenAiCompatibleModels(
-            'openai',
-            'ChatGPT (OpenAI)',
-            'https://api.openai.com/v1/models',
-            trimmedKey
-          ),
-          probeOpenAiCompatibleModels(
-            'deepseek',
-            'DeepSeek',
-            'https://api.deepseek.com/models',
-            trimmedKey
-          ),
-          probeOpenAiCompatibleModels(
-            'groq',
-            'Groq (LPU Cloud)',
-            'https://api.groq.com/openai/v1/models',
-            trimmedKey
-          ),
-          probeOpenAiCompatibleModels(
-            'xai',
-            'Grok (xAI)',
-            'https://api.x.ai/v1/models',
-            trimmedKey
-          ),
+          withBase('openai', 'ChatGPT (OpenAI)', 'https://api.openai.com/v1/models'),
+          withBase('deepseek', 'DeepSeek', 'https://api.deepseek.com/models'),
+          withBase('groq', 'Groq (LPU Cloud)', 'https://api.groq.com/openai/v1/models'),
+          withBase('xai', 'Grok (xAI)', 'https://api.x.ai/v1/models'),
           probeAnthropicModels(trimmedKey),
           probeGeminiModels(trimmedKey),
-          probeOpenAiCompatibleModels(
-            'glm',
-            'GLM (Zhipu AI)',
-            'https://open.bigmodel.cn/api/paas/v4/models',
-            trimmedKey
-          ),
+          withBase('glm', 'GLM (Zhipu AI)', 'https://open.bigmodel.cn/api/paas/v4/models'),
+          probeOpenRouterWithAuth(trimmedKey),
+          withBase('custom', 'Mistral AI', 'https://api.mistral.ai/v1/models', 'https://api.mistral.ai/v1'),
+          withBase('custom', 'Together AI', 'https://api.together.xyz/v1/models', 'https://api.together.xyz/v1'),
+          withBase('custom', 'Fireworks AI', 'https://api.fireworks.ai/inference/v1/models', 'https://api.fireworks.ai/inference/v1'),
+          withBase('custom', 'Cerebras', 'https://api.cerebras.ai/v1/models', 'https://api.cerebras.ai/v1'),
+          probeSambaNovaWithAuth(trimmedKey),
+          withBase('custom', 'Cohere', 'https://api.cohere.ai/compatibility/v1/models', 'https://api.cohere.ai/compatibility/v1'),
+          probeHuggingFaceWithAuth(trimmedKey),
         ]);
 
         const matchedPreferred = probes.find(
@@ -2931,7 +3520,7 @@ async function startServer() {
         return res.status(400).json({
           ok: false,
           error:
-            'Could not verify this API key or fetch models from OpenAI, Groq, Claude, Grok, DeepSeek, Gemini, or GLM. Please check that the key is valid and active.',
+            'Could not verify this API key. Check that the key is valid and active (or enter a custom Base URL).',
         });
       }
 
@@ -2942,6 +3531,11 @@ async function startServer() {
         'claude-3-7-sonnet',
         'claude-3-5-sonnet',
         'claude-3-5-haiku',
+        'nvidia/nemotron-3.5-lightning-30b-a3b',
+        'google/gemma-3-12b-it',
+        'meta/llama-3.3-70b-instruct',
+        'meta/llama-3.1-70b-instruct',
+        'qwen/',
         'llama-3.3-70b-versatile',
         'llama-3.1-8b-instant',
         'deepseek-chat',
@@ -2951,6 +3545,10 @@ async function startServer() {
         'gemini-2.0-flash',
         'glm-4-flash',
         'glm-4-plus',
+        'z-ai/glm',
+        'mistral-large',
+        'sonar-pro',
+        'sonar',
       ];
       let recommendedModel = models[0];
       for (const pat of priorityPatterns) {
@@ -3018,21 +3616,48 @@ async function startServer() {
         : '';
     const effectiveApiKey = headerApiKey || tenantVaultKey || legacyVaultKey;
 
+    // Step 3 & 4 (Nango Quickstart): Create/reuse scoped Nango Agent Session & discover MCP tools
+    let nangoMcpTools: NangoMcpToolSummary[] = [];
+    if (getNangoSecretKey()) {
+      try {
+        const mcpCtx = await getOrCreateNangoMcpContext(tenant.tenantId);
+        nangoMcpTools = mcpCtx.tools;
+      } catch {
+        nangoMcpTools = [];
+      }
+    }
+
+    const nangoToolsPromptBlock =
+      nangoMcpTools.length > 0
+        ? `\nLIVE NANGO MCP TOOLS AVAILABLE FOR THIS USER (Call via nangoToolName + nangoToolArgsJson whenever the user asks about external SaaS apps like Gmail inbox, Slack, Notion, GitHub, Google Calendar via Nango, HubSpot, etc., OR call "nango_create_connection" if the user needs to authorize an app):\n${JSON.stringify(
+            nangoMcpTools.slice(0, 40).map((t) => ({
+              name: t.name,
+              description: t.description.slice(0, 180),
+              inputSchema: t.inputSchema,
+            })),
+            null,
+            2
+          )}\n`
+        : '';
+
     const systemInstruction = `You are ${employeeName} (${employeeRole}) at Atelier Estate Brokerage.
 Persona & Instructions: ${systemPrompt || 'Helpful, concise, action-oriented AI employee.'}
 
 CRITICAL HONESTY & TOOL EXECUTION RULES:
-1. NEVER claim in "reply" that you have already sent an email, scheduled a calendar event, or sent an SMS/WhatsApp message! You only generate the structured "proposedAction" payload so the client/server can execute the real API call.
-2. When the user asks to send an email (or reply/email a client), you MUST set proposedAction.actionType = "GMAIL_SEND" and fill in "recipientEmail", "emailSubject", and "emailBody". In "reply", say: "I have prepared the email to [recipientEmail] and am dispatching it now."
-3. When the user asks to book/schedule a tour or calendar event, you MUST set proposedAction.actionType = "CALENDAR_CREATE" and fill in "eventSummary", "eventDescription", "eventStartIso", "eventDurationMinutes", and "attendeeEmail".
-4. When the user asks to send an SMS or WhatsApp message, you MUST set proposedAction.actionType = "WEBHOOK_OR_SMS_DISPATCH" and fill in "targetChannel" ("telnyx" or "whatsapp"), "recipientPhoneOrHandle", and "smsOrPostBody".
-5. When the user asks to add a lead, set proposedAction.actionType = "DB_ADD_LEAD". When the user asks to add a property, set proposedAction.actionType = "DB_ADD_PROPERTY".
-6. When the user asks to contact, brief, or schedule a meeting with one of our HUMAN REAL ESTATE AGENTS (e.g., Victoria Sterling, Alexander Vance, Camille Laurent, or any human agent in brokerageContext.humanAgents), set proposedAction.actionType = "CONTACT_HUMAN_AGENT" and fill in "humanAgentName", "humanAgentEmail", "humanAgentPhone", "emailSubject", "emailBody", and (if scheduling a meeting/showing on their calendar) "eventSummary", "eventStartIso", "eventDurationMinutes", and "attendeeEmail".
-
+1. NEVER claim in "reply" that you have already sent an email, scheduled a calendar event, or sent an SMS/WhatsApp message! You only generate the structured "proposedAction" payload so the client/server can execute the real API call—UNLESS you actually received a completed tool result from Nango MCP during this turn.
+2. When Nango MCP tools are listed below and the user asks to read/search/summarize/list/act in an external app (e.g., summarize Gmail inbox emails, list Slack messages, search Notion, star/read GitHub, or connect an external app), set "nangoToolName" to the exact MCP tool name and "nangoToolArgsJson" to a valid JSON string of arguments (e.g. "{\\"integrationId\\":\\"google-mail-mcp\\"}"), and set proposedAction.actionType = "NONE". If Nango returns a connect link URL, include the exact full URL as plain text or markdown in "reply" so the user can click it.
+3. When the user asks to send an email via built-in CRM SMTP/Google Workspace (or reply/email a client), set proposedAction.actionType = "GMAIL_SEND" and fill in "recipientEmail", "emailSubject", and "emailBody".
+4. When the user asks to book/schedule a tour or calendar event, set proposedAction.actionType = "CALENDAR_CREATE" and fill in "eventSummary", "eventDescription", "eventStartIso", "eventDurationMinutes", and "attendeeEmail".
+5. When the user asks to send an SMS or WhatsApp message, set proposedAction.actionType = "WEBHOOK_OR_SMS_DISPATCH" and fill in "targetChannel" ("telnyx" or "whatsapp"), "recipientPhoneOrHandle", and "smsOrPostBody".
+6. When the user asks to add a lead, set proposedAction.actionType = "DB_ADD_LEAD". When the user asks to add a property, set proposedAction.actionType = "DB_ADD_PROPERTY".
+7. When the user asks to contact, brief, or schedule a meeting with one of our HUMAN REAL ESTATE AGENTS, set proposedAction.actionType = "CONTACT_HUMAN_AGENT" and fill in "humanAgentName", "humanAgentEmail", "humanAgentPhone", "emailSubject", "emailBody", and (if scheduling) "eventSummary", "eventStartIso", "eventDurationMinutes", and "attendeeEmail".
+${nangoToolsPromptBlock}
 Return ONLY a JSON object with this exact structure:
 {
-  "reply": "Your natural response (DO NOT claim an external email/SMS was already sent before execution)",
+  "reply": "Your natural response (include clickable https:// URLs directly if Nango returns an authorization link)",
   "actionSummary": "Short 3-5 word badge",
+  "nangoToolName": "optional exact Nango MCP tool name to execute right now, or empty string",
+  "nangoToolArgsJson": "optional JSON string of arguments for nangoToolName, e.g. '{}'",
   "proposedAction": {
     "actionType": "NONE" | "GMAIL_SEND" | "CALENDAR_CREATE" | "MAPS_SEARCH" | "WEBHOOK_OR_SMS_DISPATCH" | "DB_ADD_LEAD" | "DB_ADD_PROPERTY" | "CONTACT_HUMAN_AGENT",
     "recipientEmail": "string",
@@ -3070,7 +3695,7 @@ Return ONLY a JSON object with this exact structure:
   }
 }`;
 
-    const userPrompt = `Connected Apps Status:
+    const baseUserPrompt = `Connected Apps Status:
 ${JSON.stringify(connectedTools || [], null, 2)}
 
 Brokerage Database Context (Properties & Leads):
@@ -3084,6 +3709,8 @@ User Request:
       properties: {
         reply: { type: Type.STRING },
         actionSummary: { type: Type.STRING },
+        nangoToolName: { type: Type.STRING },
+        nangoToolArgsJson: { type: Type.STRING },
         proposedAction: {
           type: Type.OBJECT,
           properties: {
@@ -3125,16 +3752,71 @@ User Request:
     };
 
     try {
-      const { data: parsed, usedProvider, usedModel } =
-        await callUniversalLlmJson({
+      let currentPrompt = baseUserPrompt;
+      let parsed: any = {};
+      let usedProvider = '';
+      let usedModel = '';
+      const mcpExecutionLog: Array<{ tool: string; result: string }> = [];
+      let detectedConnectUrl: string | undefined;
+
+      // Run up to 4 MCP tool turns when Nango MCP tools are invoked by the agent
+      for (let step = 0; step < 4; step++) {
+        const llmRes = await callUniversalLlmJson({
           provider,
           model,
           apiKey: effectiveApiKey,
           customBaseUrl,
           systemInstruction,
-          userPrompt,
+          userPrompt: currentPrompt,
           geminiSchema,
         });
+        parsed = llmRes.data || {};
+        usedProvider = llmRes.usedProvider;
+        usedModel = llmRes.usedModel;
+
+        const requestedTool = String(parsed.nangoToolName || '').trim();
+        if (
+          !requestedTool ||
+          nangoMcpTools.length === 0 ||
+          !nangoMcpTools.some((t) => t.name === requestedTool)
+        ) {
+          break;
+        }
+
+        let toolArgs: Record<string, unknown> = {};
+        if (parsed.nangoToolArgsJson) {
+          try {
+            const parsedArgs =
+              typeof parsed.nangoToolArgsJson === 'string'
+                ? JSON.parse(parsed.nangoToolArgsJson)
+                : parsed.nangoToolArgsJson;
+            if (parsedArgs && typeof parsedArgs === 'object') {
+              toolArgs = parsedArgs;
+            }
+          } catch {
+            toolArgs = {};
+          }
+        }
+
+        const toolRes = await executeNangoMcpToolCall(
+          tenant.tenantId,
+          requestedTool,
+          toolArgs
+        );
+        mcpExecutionLog.push({
+          tool: requestedTool,
+          result: toolRes.outputText.slice(0, 4000),
+        });
+        if (toolRes.connectUrl) {
+          detectedConnectUrl = toolRes.connectUrl;
+        }
+
+        currentPrompt = `${baseUserPrompt}\n\nNango MCP Tool Execution Results So Far:\n${JSON.stringify(
+          mcpExecutionLog,
+          null,
+          2
+        )}\n\nNow either call another Nango MCP tool if needed (by setting nangoToolName), OR set nangoToolName="" and write a clear, accurate final "reply" for the user (including any exact https:// authorization URL from the tool output so the user can click it).`;
+      }
 
       const proposed = parsed.proposedAction || { actionType: 'NONE' };
 
@@ -3145,7 +3827,7 @@ User Request:
       const phoneMatch = String(taskPrompt || '').match(phoneRegex);
       const lowerPrompt = String(taskPrompt || '').toLowerCase();
 
-      if (proposed.actionType === 'NONE') {
+      if (proposed.actionType === 'NONE' && mcpExecutionLog.length === 0) {
         if (lowerPrompt.includes('whatsapp')) {
           proposed.actionType = 'WEBHOOK_OR_SMS_DISPATCH';
           proposed.targetChannel = 'whatsapp';
@@ -3219,7 +3901,18 @@ User Request:
 
       let finalReply = parsed.reply || 'Task processed.';
       let finalActionSummary =
-        parsed.actionSummary || `${usedProvider} · ${usedModel}`;
+        mcpExecutionLog.length > 0
+          ? detectedConnectUrl
+            ? 'Nango Auth Link Ready'
+            : `Nango MCP (${mcpExecutionLog[mcpExecutionLog.length - 1].tool})`
+          : parsed.actionSummary || `${usedProvider} · ${usedModel}`;
+
+      if (detectedConnectUrl) {
+        if (!finalReply.includes(detectedConnectUrl)) {
+          finalReply = `${finalReply}\n\nAuthorize here: ${detectedConnectUrl}`;
+        }
+        proposed.directLaunchUrl = detectedConnectUrl;
+      }
 
       if (
         proposed.actionType === 'WEBHOOK_OR_SMS_DISPATCH' &&
@@ -3236,7 +3929,7 @@ User Request:
         proposed.actionType === 'GMAIL_SEND' ||
         proposed.actionType === 'CONTACT_HUMAN_AGENT'
       ) {
-        if (!isChannelConnected('gmail')) {
+        if (!isChannelConnected('gmail') && mcpExecutionLog.length === 0) {
           finalActionSummary = 'Email Not Connected';
           finalReply = `⚠️ I have drafted the email to ${
             proposed.recipientEmail ||
@@ -3255,6 +3948,7 @@ User Request:
         reply: finalReply,
         actionSummary: finalActionSummary,
         proposedAction: proposed,
+        nangoMcpCalls: mcpExecutionLog.map((e) => e.tool),
       });
     } catch (error: any) {
       res.status(400).json({
@@ -4153,6 +4847,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     expiresAt: string;
     lastLoginAt?: string;
     notes?: string;
+    permissions?: ClientPermissions;
   }
 
   interface B2BEnquiryRecord {
@@ -4182,6 +4877,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       notificationEmail: string;
       backendUrl: string;
       requireLicenseLock: boolean;
+      autoEmailWebLeads?: boolean;
     };
     licenses: B2BClientLicense[];
     enquiries: B2BEnquiryRecord[];
@@ -4200,6 +4896,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 86400000 * 7).toISOString(),
       notes: 'Temporary client sign-in (expires in 7 days; suspend or delete anytime in Developer Panel).',
+      permissions: { ...FULL_CLIENT_PERMISSIONS },
     };
   }
 
@@ -4225,6 +4922,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
             'khushi4762@gmail.com',
           backendUrl: '',
           requireLicenseLock: true,
+          autoEmailWebLeads: true,
         },
         licenses: [createTemporaryClientLicense()],
         enquiries: [],
@@ -4242,6 +4940,13 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       }
       if (vault.b2bPortal.settings?.calendlyUrl === 'https://calendly.com') {
         vault.b2bPortal.settings.calendlyUrl = '';
+        dirty = true;
+      }
+      if (typeof vault.b2bPortal.settings?.autoEmailWebLeads !== 'boolean') {
+        vault.b2bPortal.settings = {
+          ...vault.b2bPortal.settings,
+          autoEmailWebLeads: true,
+        };
         dirty = true;
       }
       if (Array.isArray(vault.b2bPortal.licenses)) {
@@ -4294,81 +4999,242 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     saveVault(vault);
   }
 
+  function getAdminUniversalEmailConfig() {
+    const adminVault = loadTenantVault('admin_default') as any;
+    const cfg = adminVault?.configs?.universal_email;
+    const pwd = getTenantSecretPlain('admin_default', 'UNIVERSAL_EMAIL_PASSWORD');
+    if (cfg && cfg.connected && cfg.email && pwd) {
+      return {
+        preset: (cfg.preset || 'gmail') as any,
+        email: String(cfg.email),
+        password: pwd,
+        imapHost: String(cfg.imapHost || 'imap.gmail.com'),
+        imapPort: Number(cfg.imapPort || 993),
+        smtpHost: String(cfg.smtpHost || 'smtp.gmail.com'),
+        smtpPort: Number(cfg.smtpPort || 465),
+      };
+    }
+    return null;
+  }
+
+  function detectActiveAdminMailTransport(): {
+    configured: boolean;
+    provider: string;
+    senderEmail: string;
+  } {
+    const nangoConn = getTenantNangoEmailConnection('admin_default');
+    if (nangoConn) {
+      return {
+        configured: true,
+        provider: 'Nango Connected Email',
+        senderEmail: String(nangoConn.email || nangoConn.accountHandle || 'Connected Mailbox'),
+      };
+    }
+    const univCfg = getAdminUniversalEmailConfig();
+    if (univCfg) {
+      return {
+        configured: true,
+        provider: `Universal Email (${univCfg.preset})`,
+        senderEmail: univCfg.email,
+      };
+    }
+    const smtpUser = getSecretPlain('GMAIL_SMTP_USER');
+    const smtpPass = getSecretPlain('GMAIL_SMTP_APP_PASSWORD');
+    if (smtpUser && smtpPass) {
+      return {
+        configured: true,
+        provider: 'Gmail / SMTP',
+        senderEmail: smtpUser,
+      };
+    }
+    if (getSecretPlain('RESEND_API_KEY')) {
+      return {
+        configured: true,
+        provider: 'Resend HTTPS API',
+        senderEmail: getSecretPlain('RESEND_FROM_EMAIL') || 'onboarding@resend.dev',
+      };
+    }
+    if (getSecretPlain('BREVO_API_KEY') && getSecretPlain('BREVO_FROM_EMAIL')) {
+      return {
+        configured: true,
+        provider: 'Brevo HTTPS API',
+        senderEmail: getSecretPlain('BREVO_FROM_EMAIL'),
+      };
+    }
+    if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+      return {
+        configured: true,
+        provider: 'Server SMTP Env',
+        senderEmail: process.env.SMTP_USER,
+      };
+    }
+    return {
+      configured: false,
+      provider: 'Not connected',
+      senderEmail: '',
+    };
+  }
+
   async function dispatchInternalEmailNotification(
     to: string,
     subject: string,
-    bodyText: string
+    bodyText: string,
+    replyTo?: string
   ): Promise<{ ok: boolean; detail: string }> {
-    if (!to || !to.includes('@')) {
+    const cleanTo = String(to || '').trim();
+    if (!cleanTo || !cleanTo.includes('@')) {
       return { ok: false, detail: 'No valid recipient email' };
     }
-    const activeProvider = (
-      getSecretPlain('EMAIL_ACTIVE_PROVIDER') ||
-      (getSecretPlain('RESEND_API_KEY')
-        ? 'resend'
-        : getSecretPlain('BREVO_API_KEY')
-        ? 'brevo'
-        : getSecretPlain('GMAIL_SMTP_APP_PASSWORD')
-        ? 'smtp'
-        : '')
-    ).toLowerCase();
 
-    try {
-      if (activeProvider === 'resend') {
-        const resendKey = getSecretPlain('RESEND_API_KEY');
-        const resendFromEmail =
-          getSecretPlain('RESEND_FROM_EMAIL') || 'onboarding@resend.dev';
-        const resendFromName =
-          getSecretPlain('RESEND_FROM_NAME') || 'Atelier Estate AI';
-        if (resendKey) {
-          const resp = await fetch('https://api.resend.com/emails', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${resendKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              from: `${resendFromName} <${resendFromEmail}>`,
-              to: [to.trim()],
-              subject,
-              text: bodyText,
-            }),
-          });
-          if (resp.ok) {
-            return { ok: true, detail: `Sent via Resend HTTPS API to ${to}` };
-          }
+    const errors: string[] = [];
+
+    // 1. Nango connected Gmail / Outlook mailbox on admin_default
+    const nangoConn = getTenantNangoEmailConnection('admin_default');
+    if (nangoConn) {
+      try {
+        const enrichedBody = replyTo
+          ? `${bodyText}\n\n---\nReply-To: ${replyTo}`
+          : bodyText;
+        const nangoRes = await sendEmailViaNangoProxy('admin_default', {
+          to: cleanTo,
+          subject,
+          body: enrichedBody,
+        });
+        if (nangoRes.ok) {
+          return {
+            ok: true,
+            detail: `Emailed via Nango (${nangoRes.from || nangoConn.accountHandle}) to ${cleanTo}`,
+          };
         }
-      } else if (activeProvider === 'brevo') {
-        const brevoKey = getSecretPlain('BREVO_API_KEY');
-        const brevoFromEmail = getSecretPlain('BREVO_FROM_EMAIL');
-        const brevoFromName =
-          getSecretPlain('BREVO_FROM_NAME') || 'Atelier Estate AI';
-        if (brevoKey && brevoFromEmail) {
-          const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
-            method: 'POST',
-            headers: {
-              'api-key': brevoKey,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            body: JSON.stringify({
-              sender: { name: brevoFromName, email: brevoFromEmail },
-              to: [{ email: to.trim() }],
-              subject,
-              textContent: bodyText,
-            }),
-          });
-          if (resp.ok) {
-            return { ok: true, detail: `Sent via Brevo V3 HTTPS API to ${to}` };
-          }
-        }
+        if (nangoRes.error) errors.push(`Nango: ${nangoRes.error}`);
+      } catch (e: any) {
+        errors.push(`Nango: ${e?.message || 'failed'}`);
       }
-    } catch (e: any) {
-      return { ok: false, detail: e?.message || 'Email notification failed' };
     }
+
+    // 2. Universal Email / Gmail App Password / Brokerage IMAP+SMTP saved in admin_default vault
+    const univCfg = getAdminUniversalEmailConfig();
+    if (univCfg) {
+      try {
+        const enrichedBody = replyTo
+          ? `${bodyText}\n\n---\nReply directly to prospect: ${replyTo}`
+          : bodyText;
+        await sendUniversalEmailMessage(univCfg, {
+          to: cleanTo,
+          subject,
+          body: enrichedBody,
+        });
+        return {
+          ok: true,
+          detail: `Emailed via ${univCfg.email} SMTP to ${cleanTo}`,
+        };
+      } catch (e: any) {
+        errors.push(`Universal Email: ${e?.message || 'failed'}`);
+      }
+    }
+
+    // 3. Resend HTTPS API
+    const resendKey = getSecretPlain('RESEND_API_KEY');
+    const resendFromEmail =
+      getSecretPlain('RESEND_FROM_EMAIL') || 'onboarding@resend.dev';
+    const resendFromName =
+      getSecretPlain('RESEND_FROM_NAME') || 'Atelier Estate AI';
+    if (resendKey) {
+      try {
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: `${resendFromName} <${resendFromEmail}>`,
+            to: [cleanTo],
+            subject,
+            text: bodyText,
+            ...(replyTo && replyTo.includes('@') ? { reply_to: replyTo } : {}),
+          }),
+        });
+        if (resp.ok) {
+          return { ok: true, detail: `Sent via Resend HTTPS API to ${cleanTo}` };
+        }
+        const rErr = await resp.json().catch(() => ({}));
+        errors.push(`Resend HTTP ${resp.status}: ${rErr?.message || 'rejected'}`);
+      } catch (e: any) {
+        errors.push(`Resend: ${e?.message || 'failed'}`);
+      }
+    }
+
+    // 4. Brevo V3 HTTPS API
+    const brevoKey = getSecretPlain('BREVO_API_KEY');
+    const brevoFromEmail = getSecretPlain('BREVO_FROM_EMAIL');
+    const brevoFromName =
+      getSecretPlain('BREVO_FROM_NAME') || 'Atelier Estate AI';
+    if (brevoKey && brevoFromEmail) {
+      try {
+        const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+          method: 'POST',
+          headers: {
+            'api-key': brevoKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            sender: { name: brevoFromName, email: brevoFromEmail },
+            to: [{ email: cleanTo }],
+            subject,
+            textContent: bodyText,
+            ...(replyTo && replyTo.includes('@')
+              ? { replyTo: { email: replyTo } }
+              : {}),
+          }),
+        });
+        if (resp.ok) {
+          return { ok: true, detail: `Sent via Brevo V3 HTTPS API to ${cleanTo}` };
+        }
+        const bErr = await resp.json().catch(() => ({}));
+        errors.push(`Brevo HTTP ${resp.status}: ${bErr?.message || 'rejected'}`);
+      } catch (e: any) {
+        errors.push(`Brevo: ${e?.message || 'failed'}`);
+      }
+    }
+
+    // 5. Gmail / Custom SMTP via Nodemailer (vault or process.env)
+    const smtpUser = getSecretPlain('GMAIL_SMTP_USER') || process.env.SMTP_USER || '';
+    const smtpPass =
+      getSecretPlain('GMAIL_SMTP_APP_PASSWORD') || process.env.SMTP_PASS || '';
+    const smtpHost =
+      getSecretPlain('GMAIL_SMTP_HOST') || process.env.SMTP_HOST || 'smtp.gmail.com';
+    const smtpPort = Number(process.env.SMTP_PORT || 465);
+
+    if (smtpUser && smtpPass) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpPort === 465,
+          auth: { user: smtpUser, pass: smtpPass },
+        });
+        await transporter.sendMail({
+          from: `Atelier Estate Enquiries <${smtpUser}>`,
+          to: cleanTo,
+          subject,
+          text: bodyText,
+          ...(replyTo && replyTo.includes('@') ? { replyTo } : {}),
+        });
+        transporter.close();
+        return { ok: true, detail: `Sent via SMTP (${smtpUser}) to ${cleanTo}` };
+      } catch (e: any) {
+        errors.push(`SMTP: ${e?.message || 'failed'}`);
+      }
+    }
+
     return {
       ok: false,
-      detail: 'Email provider not yet connected (configure Resend or Brevo in Workspace Tools)',
+      detail:
+        errors.length > 0
+          ? `Email dispatch skipped (${errors[0]})`
+          : 'No email sender connected yet — connect Gmail/Email in Channels or set SMTP in Admin Settings.',
     };
   }
 
@@ -4441,9 +5307,9 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     if (ownerEmail) {
       const alertResult = await dispatchInternalEmailNotification(
         ownerEmail,
-        `🔥 New B2B Agency Enquiry: ${newEnquiry.agencyName} (${newEnquiry.contactName})`,
-        `New Real Estate Automation Enquiry Received!\n\n` +
-          `Agency Name: ${newEnquiry.agencyName}\n` +
+        `New Website Enquiry: ${newEnquiry.agencyName} (${newEnquiry.contactName})`,
+        `New Website Enquiry Received!\n\n` +
+          `Agency / Company: ${newEnquiry.agencyName}\n` +
           `Contact Name: ${newEnquiry.contactName}\n` +
           `Email: ${newEnquiry.email}\n` +
           `Phone / WhatsApp: ${newEnquiry.phone}\n` +
@@ -4451,7 +5317,8 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           `Monthly Lead Volume: ${newEnquiry.monthlyLeads}\n` +
           `Source: ${newEnquiry.source}\n\n` +
           `Requirements / Notes:\n${newEnquiry.message}\n\n` +
-          `Next Step: Call the prospect, collect payment, and generate their Client License Key inside your Admin License & Enquiries Hub.`
+          `Next Step: Reply directly to this email or open your Developer Panel -> Enquiries to issue their License Key.`,
+        newEnquiry.email
       );
       emailResultDetail = alertResult.detail;
     }
@@ -4543,14 +5410,15 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
     await dispatchInternalEmailNotification(
       ownerEmail,
-      `📅 Strategy Call Booked: ${agencyName || contactName} (${slotLabel})`,
-      `A real estate brokerage prospect just booked a Strategy Call slot on your Landing Page!\n\n` +
+      `Strategy Call Booked: ${agencyName || contactName} (${slotLabel})`,
+      `A website prospect just booked a Strategy Call slot on your Landing Page!\n\n` +
         `Agency: ${agencyName || 'Brokerage'}\n` +
         `Contact: ${contactName}\n` +
         `Phone / WhatsApp: ${phone}\n` +
         `Email: ${email}\n` +
         `Booked Call Slot: ${slotLabel}\n\n` +
-        `Open your Admin: License Keys & Website Enquiries tab to view their details and issue their License Key after the call.`
+        `Open your Developer Panel -> Enquiries to view their details and issue their License Key.`,
+      email ? String(email) : undefined
     );
 
     if (email && String(email).includes('@')) {
@@ -4602,17 +5470,82 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
   app.post('/api/brokerage/workspace', (req, res) => {
     const tenant = resolveRequestTenant(req);
-    const { employees, humanAgents, properties, leads, reminders, scheduledMeetings } =
-      req.body || {};
+    const {
+      employees,
+      humanAgents,
+      properties,
+      leads,
+      reminders,
+      scheduledMeetings,
+      deletedLeadIds,
+    } = req.body || {};
     const existing = loadTenantWorkspace(tenant.tenantId) || {};
+    const deletedSet = new Set(
+      Array.isArray(deletedLeadIds) ? deletedLeadIds.map(String) : []
+    );
+    const nowMs = Date.now();
+
+    let mergedLeads = leads;
+    if (Array.isArray(leads) && Array.isArray(existing.leads)) {
+      const incomingIds = new Set(leads.map((l: any) => String(l?.id || '')));
+      const recentServerLeads = existing.leads.filter((l: any) => {
+        if (!l?.id || incomingIds.has(String(l.id)) || deletedSet.has(String(l.id))) {
+          return false;
+        }
+        if (!l.serverAutoCaptured) return false;
+        const createdMs = l.createdAt ? new Date(l.createdAt).getTime() : nowMs;
+        return !Number.isNaN(createdMs) && nowMs - createdMs <= 120_000;
+      });
+      if (recentServerLeads.length > 0) {
+        mergedLeads = [...recentServerLeads, ...leads];
+      }
+    }
+
+    let mergedMeetings = scheduledMeetings;
+    if (
+      Array.isArray(scheduledMeetings) &&
+      Array.isArray(existing.scheduledMeetings)
+    ) {
+      const incomingMeetingIds = new Set(
+        scheduledMeetings.map((m: any) => String(m?.id || ''))
+      );
+      const recentServerMeetings = existing.scheduledMeetings.filter((m: any) => {
+        if (!m?.id || incomingMeetingIds.has(String(m.id))) return false;
+        if (!m.serverAutoCaptured) return false;
+        const createdMs = m.createdAt ? new Date(m.createdAt).getTime() : nowMs;
+        return !Number.isNaN(createdMs) && nowMs - createdMs <= 120_000;
+      });
+      if (recentServerMeetings.length > 0) {
+        mergedMeetings = [...recentServerMeetings, ...scheduledMeetings];
+      }
+    }
+
+    const perms = normalizeClientPermissions(
+      tenant.permissions,
+      tenant.role === 'ADMIN'
+    );
+    const allowEmployees =
+      tenant.role === 'ADMIN' || perms.canManageAiEmployees;
+    const allowHumanAgents =
+      tenant.role === 'ADMIN' || perms.canManageHumanAgents;
+    const allowProperties =
+      tenant.role === 'ADMIN' || perms.canEditProperties;
+    const allowLeads = tenant.role === 'ADMIN' || perms.canEditLeads;
+
     const nextWs = {
       ...existing,
-      ...(Array.isArray(employees) ? { employees } : {}),
-      ...(Array.isArray(humanAgents) ? { humanAgents } : {}),
-      ...(Array.isArray(properties) ? { properties } : {}),
-      ...(Array.isArray(leads) ? { leads } : {}),
-      ...(Array.isArray(reminders) ? { reminders } : {}),
-      ...(Array.isArray(scheduledMeetings) ? { scheduledMeetings } : {}),
+      ...(allowEmployees && Array.isArray(employees) ? { employees } : {}),
+      ...(allowHumanAgents && Array.isArray(humanAgents)
+        ? { humanAgents }
+        : {}),
+      ...(allowProperties && Array.isArray(properties) ? { properties } : {}),
+      ...(allowLeads && Array.isArray(mergedLeads)
+        ? { leads: mergedLeads }
+        : {}),
+      ...(allowLeads && Array.isArray(reminders) ? { reminders } : {}),
+      ...(allowLeads && Array.isArray(mergedMeetings)
+        ? { scheduledMeetings: mergedMeetings }
+        : {}),
       updatedAt: new Date().toISOString(),
     };
     saveTenantWorkspace(tenant.tenantId, nextWs);
@@ -4907,6 +5840,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         clientEmail: cleanEmail || state.settings.notificationEmail,
         licenseKey: cleanKey,
         planTier: 'Enterprise',
+        permissions: { ...FULL_CLIENT_PERMISSIONS },
         issuedAt: Date.now(),
       };
       const signedToken = signTenantSession(sessionPayload);
@@ -4966,6 +5900,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     saveB2BPortalState(state);
 
     const tenantId = deriveTenantIdFromLicense(matched.licenseKey, 'CLIENT');
+    const resolvedPermissions = normalizeClientPermissions(matched.permissions, false);
     const sessionPayload = {
       tenantId,
       role: 'CLIENT' as const,
@@ -4974,6 +5909,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       clientEmail: matched.clientEmail,
       licenseKey: matched.licenseKey,
       planTier: matched.planTier,
+      permissions: resolvedPermissions,
       issuedAt: Date.now(),
     };
     const signedToken = signTenantSession(sessionPayload);
@@ -4987,6 +5923,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       role: 'CLIENT',
       licenseKey: matched.licenseKey,
       planTier: matched.planTier,
+      permissions: resolvedPermissions,
       createdAt: matched.createdAt || new Date().toISOString(),
       lastLoginAt: new Date().toISOString(),
     });
@@ -5045,6 +5982,10 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     const finalClient =
       String(clientName || '').trim() || matched?.clientName || 'Account Owner';
     const finalTier = matched?.planTier || 'Enterprise';
+    const resolvedPermissions = normalizeClientPermissions(
+      matched?.permissions,
+      role === 'ADMIN'
+    );
 
     upsertTenantAccount({
       tenantId,
@@ -5054,6 +5995,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       role,
       licenseKey: cleanKey,
       planTier: finalTier,
+      permissions: resolvedPermissions,
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: new Date().toISOString(),
@@ -5068,6 +6010,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       clientEmail: cleanEmail,
       licenseKey: cleanKey,
       planTier: finalTier,
+      permissions: resolvedPermissions,
       issuedAt: Date.now(),
     };
     const signedToken = signTenantSession(sessionPayload);
@@ -5118,6 +6061,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           clientEmail: tempLic.clientEmail,
           licenseKey: tempLic.licenseKey,
           planTier: tempLic.planTier,
+          permissions: normalizeClientPermissions(tempLic.permissions, false),
           issuedAt: Date.now(),
         };
         const signedToken = signTenantSession(sessionPayload);
@@ -5150,11 +6094,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
     // Verify license is still ACTIVE
     const state = loadB2BPortalState();
+    let matchedLicense: B2BClientLicense | undefined;
     if (acct.role !== 'ADMIN') {
-      const lic = state.licenses.find(
+      matchedLicense = state.licenses.find(
         (l) => l.licenseKey.toUpperCase() === acct.licenseKey.toUpperCase()
       );
-      if (!lic || lic.status !== 'ACTIVE') {
+      if (!matchedLicense || matchedLicense.status !== 'ACTIVE') {
         return res.status(403).json({
           ok: false,
           error: 'Your agency license is currently suspended or inactive.',
@@ -5162,19 +6107,26 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       }
     }
 
+    const livePermissions = normalizeClientPermissions(
+      matchedLicense?.permissions || acct.permissions,
+      acct.role === 'ADMIN'
+    );
+
     upsertTenantAccount({
       ...acct,
+      permissions: livePermissions,
       lastLoginAt: new Date().toISOString(),
     });
 
     const sessionPayload = {
       tenantId: acct.tenantId,
       role: acct.role,
-      agencyName: acct.agencyName,
-      clientName: acct.clientName,
+      agencyName: matchedLicense?.agencyName || acct.agencyName,
+      clientName: matchedLicense?.clientName || acct.clientName,
       clientEmail: acct.email,
       licenseKey: acct.licenseKey,
-      planTier: acct.planTier,
+      planTier: matchedLicense?.planTier || acct.planTier,
+      permissions: livePermissions,
       issuedAt: Date.now(),
     };
     const signedToken = signTenantSession(sessionPayload);
@@ -5188,13 +6140,33 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     });
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
+  app.post('/api/auth/logout', (req, res) => {
+    const appUrl = getResolvedAppUrl(req);
+    if (!isAllowedRequestOrigin(req, appUrl)) {
+      return res
+        .status(403)
+        .json({ ok: false, error: 'Cross-origin logout rejected.' });
+    }
     clearTenantSessionCookie(res);
-    res.json({ ok: true });
+    return res.json({ ok: true });
   });
 
   app.get('/api/auth/me', (req, res) => {
     const tenant = resolveRequestTenant(req);
+    const state = loadB2BPortalState();
+    if (tenant.role === 'CLIENT') {
+      const matched = state.licenses.find(
+        (l) => l.licenseKey.toUpperCase() === String(tenant.licenseKey || '').toUpperCase()
+      );
+      if (matched) {
+        tenant.permissions = normalizeClientPermissions(matched.permissions, false);
+        tenant.agencyName = matched.agencyName;
+        tenant.clientName = matched.clientName;
+        tenant.planTier = matched.planTier;
+      }
+    } else {
+      tenant.permissions = { ...FULL_CLIENT_PERMISSIONS };
+    }
     res.json({
       ok: true,
       tenant,
@@ -5213,15 +6185,45 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       if (payload.licenseKey !== state.masterAdminKey) {
         return res.status(401).json({ ok: false, error: 'Admin key changed' });
       }
-      return res.json({ ok: true, session: payload });
+      return res.json({
+        ok: true,
+        session: {
+          ...payload,
+          permissions: { ...FULL_CLIENT_PERMISSIONS },
+        },
+      });
+    }
+    const licKey = String(payload.licenseKey || '').toUpperCase();
+    if (licKey.startsWith('NANGO-')) {
+      const acct = loadTenantAccounts().find(
+        (a) => a.tenantId === payload.tenantId
+      );
+      if (acct) {
+        return res.json({
+          ok: true,
+          session: {
+            ...payload,
+            permissions: normalizeClientPermissions(acct.permissions, false),
+          },
+        });
+      }
     }
     const matched = state.licenses.find(
-      (l) => l.licenseKey.toUpperCase() === String(payload.licenseKey || '').toUpperCase()
+      (l) => l.licenseKey.toUpperCase() === licKey
     );
     if (!matched || matched.status !== 'ACTIVE') {
       return res.status(403).json({ ok: false, error: 'License suspended or revoked' });
     }
-    return res.json({ ok: true, session: payload });
+    return res.json({
+      ok: true,
+      session: {
+        ...payload,
+        agencyName: matched.agencyName,
+        clientName: matched.clientName,
+        planTier: matched.planTier,
+        permissions: normalizeClientPermissions(matched.permissions, false),
+      },
+    });
   });
 
   app.get('/api/admin/portal-data', (req, res) => {
@@ -5234,8 +6236,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       ok: true,
       masterAdminKey: state.masterAdminKey,
       settings: state.settings,
-      licenses: state.licenses,
+      licenses: state.licenses.map((lic) => ({
+        ...lic,
+        permissions: normalizeClientPermissions(lic.permissions, false),
+      })),
       enquiries: state.enquiries,
+      mailTransport: detectActiveAdminMailTransport(),
     });
   });
 
@@ -5244,22 +6250,94 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     if (tenant.role !== 'ADMIN') {
       return res.status(403).json({ ok: false, error: 'Admin access required.' });
     }
-    const { settings, masterAdminKey } = req.body || {};
+    const { settings, masterAdminKey, adminSmtpEmail, adminSmtpPassword } =
+      req.body || {};
     const state = loadB2BPortalState();
     if (settings && typeof settings === 'object') {
       state.settings = {
         ...state.settings,
-        ...settings,
+        brandName:
+          typeof settings.brandName === 'string'
+            ? settings.brandName.trim() || 'Atelier Estate AI'
+            : state.settings.brandName,
+        tagline:
+          typeof settings.tagline === 'string'
+            ? settings.tagline.trim()
+            : state.settings.tagline,
+        whatsappNumber:
+          typeof settings.whatsappNumber === 'string'
+            ? settings.whatsappNumber.trim()
+            : state.settings.whatsappNumber,
+        calendlyUrl:
+          typeof settings.calendlyUrl === 'string'
+            ? settings.calendlyUrl.trim()
+            : state.settings.calendlyUrl,
+        notificationEmail:
+          typeof settings.notificationEmail === 'string'
+            ? settings.notificationEmail.trim() || 'khushi4762@gmail.com'
+            : state.settings.notificationEmail,
+        backendUrl:
+          typeof settings.backendUrl === 'string'
+            ? settings.backendUrl.trim()
+            : state.settings.backendUrl,
+        requireLicenseLock:
+          typeof settings.requireLicenseLock === 'boolean'
+            ? settings.requireLicenseLock
+            : state.settings.requireLicenseLock,
+        autoEmailWebLeads:
+          typeof settings.autoEmailWebLeads === 'boolean'
+            ? settings.autoEmailWebLeads
+            : state.settings.autoEmailWebLeads ?? true,
       };
     }
     if (masterAdminKey && String(masterAdminKey).trim().length >= 4) {
       state.masterAdminKey = String(masterAdminKey).trim();
     }
+
+    // Optional dedicated Admin Gmail/SMTP notification sender saved encrypted in admin vault
+    const cleanSmtpUser = String(adminSmtpEmail || '').trim();
+    const cleanSmtpPass = String(adminSmtpPassword || '').trim();
+    if (cleanSmtpUser && cleanSmtpPass) {
+      const legacyVault = loadVault() as any;
+      legacyVault.secrets = {
+        ...(legacyVault.secrets || {}),
+        GMAIL_SMTP_USER: encryptText(cleanSmtpUser),
+        GMAIL_SMTP_APP_PASSWORD: encryptText(cleanSmtpPass.replace(/\s+/g, '')),
+        GMAIL_SMTP_HOST: encryptText('smtp.gmail.com'),
+      };
+      saveVault(legacyVault);
+    }
+
     saveB2BPortalState(state);
     res.json({
       ok: true,
       masterAdminKey: state.masterAdminKey,
       settings: state.settings,
+      mailTransport: detectActiveAdminMailTransport(),
+    });
+  });
+
+  app.post('/api/admin/email/test-enquiry', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const state = loadB2BPortalState();
+    const targetEmail =
+      String(req.body?.toEmail || state.settings.notificationEmail || '').trim() ||
+      'khushi4762@gmail.com';
+    const result = await dispatchInternalEmailNotification(
+      targetEmail,
+      `Test Website Enquiry Delivery — ${state.settings.brandName}`,
+      `This is a verified test alert from your ${state.settings.brandName} Admin Dashboard.\n\n` +
+        `All incoming website enquiries, strategy call bookings, and hosted lead form submissions will be delivered directly to: ${targetEmail}\n\n` +
+        `Timestamp: ${new Date().toISOString()}`
+    );
+    return res.json({
+      ok: result.ok,
+      detail: result.detail,
+      to: targetEmail,
+      mailTransport: detectActiveAdminMailTransport(),
     });
   });
 
@@ -5274,9 +6352,11 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       clientEmail,
       planTier,
       billingCycle,
+      expiresAt,
       notes,
       enquiryId,
       sendEmailToClient,
+      permissions,
     } = req.body || {};
 
     if (!agencyName || !clientEmail) {
@@ -5302,6 +6382,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         : billingCycle === 'Annual'
         ? 365
         : 30;
+    const computedExpiry =
+      expiresAt && !Number.isNaN(new Date(String(expiresAt)).getTime())
+        ? new Date(String(expiresAt)).toISOString()
+        : new Date(Date.now() + 86400000 * daysValid).toISOString();
+
+    const normalizedPerms = normalizeClientPermissions(permissions, false);
 
     const newLicense: B2BClientLicense = {
       id: `lic_${Date.now()}`,
@@ -5313,8 +6399,9 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       billingCycle: billingCycle || 'Monthly',
       status: 'ACTIVE',
       createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 86400000 * daysValid).toISOString(),
+      expiresAt: computedExpiry,
       notes: String(notes || 'Payment verified on call.').trim(),
+      permissions: normalizedPerms,
     };
 
     const state = loadB2BPortalState();
@@ -5340,7 +6427,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         newLicense.clientEmail,
         `Your ${state.settings.brandName} License Key & Portal Access (${newLicense.agencyName})`,
         `Welcome to ${state.settings.brandName}, ${newLicense.clientName}!\n\n` +
-          `Your payment and onboarding setup for ${newLicense.agencyName} (${newLicense.planTier} - ${newLicense.billingCycle}) have been verified.\n\n` +
+          `Your onboarding setup for ${newLicense.agencyName} (${newLicense.planTier} - ${newLicense.billingCycle}) is active.\n\n` +
           `=========================================\n` +
           `CLIENT EMAIL: ${newLicense.clientEmail}\n` +
           `LICENSE KEY:  ${newLicense.licenseKey}\n` +
@@ -5348,7 +6435,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           `How to Sign In:\n` +
           `1. Open the portal and click "Client Sign In".\n` +
           `2. Enter your Client Email and License Key above.\n` +
-          `3. Connect your email, website webhook, and add your human agents' contact details.\n\n` +
+          `3. Connect your channels and manage your brokerage workspace.\n\n` +
           `Welcome aboard,\n${state.settings.brandName} Team`
       );
       emailDeliveryNote = dispatchRes.detail;
@@ -5360,6 +6447,106 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       licenses: state.licenses,
       enquiries: state.enquiries,
       emailDeliveryNote,
+    });
+  });
+
+  app.post('/api/admin/licenses/update', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const {
+      licenseId,
+      agencyName,
+      clientName,
+      clientEmail,
+      planTier,
+      billingCycle,
+      status,
+      expiresAt,
+      notes,
+      permissions,
+      regenerateKey,
+    } = req.body || {};
+
+    if (!licenseId) {
+      return res.status(400).json({ ok: false, error: 'License ID is required.' });
+    }
+
+    const state = loadB2BPortalState();
+    const existing = state.licenses.find((l) => l.id === licenseId);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: 'License record not found.' });
+    }
+
+    const nextTier = (planTier || existing.planTier) as B2BClientLicense['planTier'];
+    let nextKey = existing.licenseKey;
+    if (regenerateKey === true && existing.id !== 'lic_temporary') {
+      const randomHex = crypto.randomBytes(4).toString('hex').toUpperCase();
+      const randomPart2 = Math.floor(1000 + Math.random() * 9000);
+      const tierPrefix =
+        nextTier === 'Enterprise'
+          ? 'ENT'
+          : nextTier === 'Starter'
+          ? 'STR'
+          : 'PRO';
+      nextKey = `ESTATE-${tierPrefix}-${randomPart2}-${randomHex}`;
+    }
+
+    const updatedLicense: B2BClientLicense = {
+      ...existing,
+      agencyName:
+        typeof agencyName === 'string' && agencyName.trim()
+          ? agencyName.trim()
+          : existing.agencyName,
+      clientName:
+        typeof clientName === 'string' ? clientName.trim() : existing.clientName,
+      clientEmail:
+        typeof clientEmail === 'string' && clientEmail.trim()
+          ? clientEmail.trim()
+          : existing.clientEmail,
+      planTier: nextTier,
+      billingCycle: (billingCycle || existing.billingCycle) as B2BClientLicense['billingCycle'],
+      status: status === 'SUSPENDED' || status === 'ACTIVE' ? status : existing.status,
+      expiresAt:
+        expiresAt && !Number.isNaN(new Date(String(expiresAt)).getTime())
+          ? new Date(String(expiresAt)).toISOString()
+          : existing.expiresAt,
+      notes: typeof notes === 'string' ? notes.trim() : existing.notes,
+      licenseKey: nextKey,
+      permissions: permissions
+        ? normalizeClientPermissions(permissions, false)
+        : normalizeClientPermissions(existing.permissions, false),
+    };
+
+    state.licenses = state.licenses.map((l) =>
+      l.id === licenseId ? updatedLicense : l
+    );
+    saveB2BPortalState(state);
+
+    // Propagate updated rights/metadata to registered tenant account record
+    const accounts = loadTenantAccounts();
+    const matchingAcct = accounts.find(
+      (a) =>
+        a.licenseKey.toUpperCase() === existing.licenseKey.toUpperCase() ||
+        a.email.toLowerCase() === existing.clientEmail.toLowerCase()
+    );
+    if (matchingAcct) {
+      upsertTenantAccount({
+        ...matchingAcct,
+        agencyName: updatedLicense.agencyName,
+        clientName: updatedLicense.clientName,
+        email: updatedLicense.clientEmail.toLowerCase(),
+        planTier: updatedLicense.planTier,
+        licenseKey: updatedLicense.licenseKey,
+        permissions: updatedLicense.permissions,
+      });
+    }
+
+    return res.json({
+      ok: true,
+      license: updatedLicense,
+      licenses: state.licenses,
     });
   });
 
@@ -5403,6 +6590,123 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     saveB2BPortalState(state);
     res.json({
       ok: true,
+      enquiries: state.enquiries,
+    });
+  });
+
+  app.post('/api/admin/enquiries/update', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const {
+      enquiryId,
+      agencyName,
+      contactName,
+      email,
+      phone,
+      teamSize,
+      monthlyLeads,
+      message,
+      status,
+    } = req.body || {};
+    if (!enquiryId) {
+      return res.status(400).json({ ok: false, error: 'Enquiry ID is required.' });
+    }
+    const state = loadB2BPortalState();
+    let updated = false;
+    state.enquiries = state.enquiries.map((e) => {
+      if (e.id !== enquiryId) return e;
+      updated = true;
+      return {
+        ...e,
+        agencyName:
+          typeof agencyName === 'string' && agencyName.trim()
+            ? agencyName.trim()
+            : e.agencyName,
+        contactName:
+          typeof contactName === 'string' && contactName.trim()
+            ? contactName.trim()
+            : e.contactName,
+        email:
+          typeof email === 'string' && email.trim() ? email.trim() : e.email,
+        phone:
+          typeof phone === 'string' ? phone.trim() : e.phone,
+        teamSize:
+          typeof teamSize === 'string' ? teamSize.trim() : e.teamSize,
+        monthlyLeads:
+          typeof monthlyLeads === 'string'
+            ? monthlyLeads.trim()
+            : e.monthlyLeads,
+        message:
+          typeof message === 'string' ? message.trim() : e.message,
+        status: status || e.status,
+      };
+    });
+    if (!updated) {
+      return res.status(404).json({ ok: false, error: 'Enquiry not found.' });
+    }
+    saveB2BPortalState(state);
+    return res.json({
+      ok: true,
+      enquiries: state.enquiries,
+    });
+  });
+
+  app.post('/api/admin/enquiries/delete', (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const { enquiryId } = req.body || {};
+    const state = loadB2BPortalState();
+    state.enquiries = state.enquiries.filter((e) => e.id !== enquiryId);
+    saveB2BPortalState(state);
+    return res.json({
+      ok: true,
+      enquiries: state.enquiries,
+    });
+  });
+
+  app.post('/api/admin/enquiries/resend-email', async (req, res) => {
+    const tenant = resolveRequestTenant(req);
+    if (tenant.role !== 'ADMIN') {
+      return res.status(403).json({ ok: false, error: 'Admin access required.' });
+    }
+    const { enquiryId } = req.body || {};
+    const state = loadB2BPortalState();
+    const enq = state.enquiries.find((e) => e.id === enquiryId);
+    if (!enq) {
+      return res.status(404).json({ ok: false, error: 'Enquiry not found.' });
+    }
+    const ownerEmail =
+      state.settings.notificationEmail ||
+      getSecretPlain('RESEND_FROM_EMAIL') ||
+      getSecretPlain('BREVO_FROM_EMAIL') ||
+      getSecretPlain('GMAIL_SMTP_USER') ||
+      'khushi4762@gmail.com';
+    const mailRes = await dispatchInternalEmailNotification(
+      ownerEmail,
+      `Website Enquiry: ${enq.agencyName} (${enq.contactName})`,
+      `Website Enquiry Forwarded from Admin Dashboard:\n\n` +
+        `Agency Name: ${enq.agencyName}\n` +
+        `Contact Name: ${enq.contactName}\n` +
+        `Email: ${enq.email}\n` +
+        `Phone / WhatsApp: ${enq.phone}\n` +
+        `Team Size: ${enq.teamSize}\n` +
+        `Monthly Lead Volume: ${enq.monthlyLeads}\n` +
+        `Status: ${enq.status}\n` +
+        `Source: ${enq.source}\n\n` +
+        `Message / Requirements:\n${enq.message}\n`,
+      enq.email
+    );
+    state.enquiries = state.enquiries.map((e) =>
+      e.id === enquiryId ? { ...e, emailAlertStatus: mailRes.detail } : e
+    );
+    saveB2BPortalState(state);
+    return res.json({
+      ok: mailRes.ok,
+      detail: mailRes.detail,
       enquiries: state.enquiries,
     });
   });
@@ -5586,6 +6890,31 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         apiKey: getSecretPlain('CUSTOM_LLM_API_KEY'),
       };
     },
+    onPublicLeadCaptured: async ({ lead, agencyName, rawBody }) => {
+      const portalState = loadB2BPortalState();
+      if (portalState.settings.autoEmailWebLeads === false) return;
+      const adminEmail =
+        portalState.settings.notificationEmail ||
+        getSecretPlain('RESEND_FROM_EMAIL') ||
+        getSecretPlain('BREVO_FROM_EMAIL') ||
+        getSecretPlain('GMAIL_SMTP_USER') ||
+        'khushi4762@gmail.com';
+      await dispatchInternalEmailNotification(
+        adminEmail,
+        `New Website Form Enquiry: ${lead.name} (${lead.propertyInterest || agencyName})`,
+        `A visitor submitted your public Website Lead Form!\n\n` +
+          `Name: ${lead.name}\n` +
+          `Email: ${lead.email}\n` +
+          `Phone / WhatsApp: ${lead.phone}\n` +
+          `Budget: ${lead.budget}\n` +
+          `Timeline: ${lead.timeline}\n` +
+          `Property Interest: ${lead.propertyInterest}\n` +
+          `Agency / Workspace: ${agencyName}\n` +
+          `AI Score: ${lead.qualificationScore}/100\n\n` +
+          `Message:\n${rawBody?.message || rawBody?.notes || lead.notes || 'No message'}\n`,
+        lead.email && String(lead.email).includes('@') ? String(lead.email) : undefined
+      );
+    },
   });
 
   registerInstagramChannelRoutes(app, {
@@ -5630,6 +6959,49 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     },
   });
 
+  registerVoiceNegotiationRoutes(app, {
+    callLlmJson: (params) =>
+      callUniversalLlmJson({
+        provider: params.provider as SupportedLlmProvider,
+        model: params.model,
+        apiKey: params.apiKey,
+        customBaseUrl: params.customBaseUrl,
+        systemInstruction: params.systemInstruction,
+        userPrompt: params.userPrompt,
+      }),
+    getLegacyAdminLlm: () => {
+      const legacy = loadVault();
+      return {
+        provider: legacy.llmProvider || 'openai',
+        model: legacy.llmModel || 'gpt-4o-mini',
+        baseUrl: legacy.llmBaseUrl || '',
+        apiKey: getSecretPlain('CUSTOM_LLM_API_KEY'),
+      };
+    },
+  });
+
+  const autopilotDeps = {
+    callLlmJson: (params: any) =>
+      callUniversalLlmJson({
+        provider: params.provider as SupportedLlmProvider,
+        model: params.model,
+        apiKey: params.apiKey,
+        customBaseUrl: params.customBaseUrl,
+        systemInstruction: params.systemInstruction,
+        userPrompt: params.userPrompt,
+      }),
+    getLegacyAdminLlm: () => {
+      const legacy = loadVault();
+      return {
+        provider: legacy.llmProvider || 'openai',
+        model: legacy.llmModel || 'gpt-4o-mini',
+        baseUrl: legacy.llmBaseUrl || '',
+        apiKey: getSecretPlain('CUSTOM_LLM_API_KEY'),
+      };
+    },
+  };
+  registerAutopilotRoutes(app, autopilotDeps);
+
   registerPublicLegalPages(app);
 
   if (process.env.NODE_ENV !== 'production') {
@@ -5655,6 +7027,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Atelier Estate server running on http://localhost:${PORT}`);
+    // Auto-restore all paired WhatsApp sessions + start 24/7 hands-off autopilot daemon
+    setTimeout(() => {
+      ensureAllPairedWhatsAppSessionsAtBoot(autopilotDeps);
+      startAutopilotDaemon(autopilotDeps);
+    }, 2500);
+
     // Auto-provision the 4 embedded zero-log workflows into private n8n on VPS boot
     const bootN8nCfg = getAdminN8nPluginConfig();
     if (bootN8nCfg.internalUrl && bootN8nCfg.hasApiKey) {

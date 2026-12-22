@@ -20,6 +20,7 @@ export type LlmProviderId =
   | 'deepseek'
   | 'glm'
   | 'gemini'
+  | 'nvidia'
   | 'custom';
 
 export interface LlmProviderSettings {
@@ -44,7 +45,7 @@ export const LLM_PROVIDER_CATALOG: {
     badge: 'GPT models',
     keyPlaceholder: 'sk-proj-...',
     defaultModel: 'gpt-4o-mini',
-    helpText: 'platform.openai.com/api-keys',
+    helpText: 'OpenAI API Key',
   },
   {
     id: 'anthropic',
@@ -52,7 +53,7 @@ export const LLM_PROVIDER_CATALOG: {
     badge: 'Claude models',
     keyPlaceholder: 'sk-ant-...',
     defaultModel: 'claude-3-7-sonnet-latest',
-    helpText: 'console.anthropic.com/settings/keys',
+    helpText: 'Anthropic Claude API Key',
   },
   {
     id: 'gemini',
@@ -60,7 +61,7 @@ export const LLM_PROVIDER_CATALOG: {
     badge: 'Gemini models',
     keyPlaceholder: 'AIzaSy...',
     defaultModel: 'gemini-2.5-flash',
-    helpText: 'aistudio.google.com/apikey',
+    helpText: 'Google Gemini API Key',
   },
   {
     id: 'groq',
@@ -68,7 +69,7 @@ export const LLM_PROVIDER_CATALOG: {
     badge: 'Fast inference',
     keyPlaceholder: 'gsk_...',
     defaultModel: 'llama-3.3-70b-versatile',
-    helpText: 'console.groq.com/keys',
+    helpText: 'Groq Cloud API Key',
   },
   {
     id: 'xai',
@@ -76,7 +77,7 @@ export const LLM_PROVIDER_CATALOG: {
     badge: 'Grok models',
     keyPlaceholder: 'xai-...',
     defaultModel: 'grok-2-latest',
-    helpText: 'console.x.ai',
+    helpText: 'xAI Grok API Key',
   },
   {
     id: 'deepseek',
@@ -84,7 +85,7 @@ export const LLM_PROVIDER_CATALOG: {
     badge: 'DeepSeek models',
     keyPlaceholder: 'sk-...',
     defaultModel: 'deepseek-chat',
-    helpText: 'platform.deepseek.com/api_keys',
+    helpText: 'DeepSeek API Key',
   },
   {
     id: 'glm',
@@ -92,16 +93,24 @@ export const LLM_PROVIDER_CATALOG: {
     badge: 'GLM models',
     keyPlaceholder: 'Paste GLM API Key',
     defaultModel: 'glm-4-flash',
-    helpText: 'open.bigmodel.cn',
+    helpText: 'Zhipu GLM API Key',
+  },
+  {
+    id: 'nvidia',
+    name: 'NVIDIA NIM',
+    badge: 'NIM models',
+    keyPlaceholder: 'nvapi-...',
+    defaultModel: 'meta/llama-3.1-70b-instruct',
+    helpText: 'NVIDIA NIM API Key',
   },
   {
     id: 'custom',
-    name: 'OpenRouter / Custom',
-    badge: 'OpenAI-compatible',
-    keyPlaceholder: 'sk-or-...',
+    name: 'Other / Universal',
+    badge: 'Auto-detected',
+    keyPlaceholder: 'Paste any AI API key...',
     defaultModel: 'openai/gpt-4o-mini',
-    baseUrlPlaceholder: 'https://openrouter.ai/api/v1',
-    helpText: 'Works with OpenRouter, Together, Fireworks, Mistral, or Ollama.',
+    helpText:
+      'Auto-detects OpenRouter, Mistral, Together, Fireworks, Cerebras, Perplexity & more.',
   },
 ];
 
@@ -230,6 +239,9 @@ export const GuidedOnboardingModal: React.FC<GuidedOnboardingModalProps> = ({
 
         if (data.detectedProvider) {
           setProviderChoice(data.detectedProvider as LlmProviderId);
+          if (data.detectedProvider !== 'custom') {
+            setBaseUrlInput('');
+          }
         }
         if (data.resolvedBaseUrl) {
           setBaseUrlInput(data.resolvedBaseUrl);
@@ -436,11 +448,31 @@ export const GuidedOnboardingModal: React.FC<GuidedOnboardingModalProps> = ({
               <input
                 type={showLlmKey ? 'text' : 'password'}
                 value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
+                onChange={(e) => {
+                  const nextKey = e.target.value;
+                  setApiKeyInput(nextKey);
+                  const trimmed = nextKey.trim();
+                  if (
+                    trimmed.startsWith('nvapi-') ||
+                    trimmed.startsWith('gsk_') ||
+                    trimmed.startsWith('sk-ant-') ||
+                    trimmed.startsWith('xai-') ||
+                    trimmed.startsWith('AIza') ||
+                    trimmed.startsWith('sk-or-') ||
+                    trimmed.startsWith('fw_') ||
+                    trimmed.startsWith('pplx-') ||
+                    trimmed.startsWith('csk-') ||
+                    trimmed.startsWith('hf_') ||
+                    trimmed.startsWith('tgp_v1_') ||
+                    trimmed.startsWith('sk-proj-')
+                  ) {
+                    setBaseUrlInput('');
+                  }
+                }}
                 placeholder={
                   llmKeySavedMask
                     ? `Saved key (${llmKeySavedMask}) — paste a new key to replace`
-                    : 'Paste OpenAI, Anthropic, Gemini, Groq, xAI, DeepSeek, or OpenRouter key'
+                    : 'Paste any AI API key (OpenAI, NVIDIA, Claude, Gemini, Groq, OpenRouter, etc.)'
                 }
                 autoComplete="off"
                 className="w-full pl-3.5 pr-10 py-2.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-slate-900 focus:outline-none focus:border-slate-900"
@@ -521,16 +553,16 @@ export const GuidedOnboardingModal: React.FC<GuidedOnboardingModalProps> = ({
 
           {/* Step 3: Provider */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-slate-900">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-900 shrink-0">
                 3. Provider
               </label>
-              <span className="text-xs text-slate-500">
+              <span className="text-xs text-slate-500 text-right truncate">
                 {activeProviderMeta.helpText}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {LLM_PROVIDER_CATALOG.map((prov) => {
                 const active = providerChoice === prov.id;
                 return (
@@ -539,11 +571,15 @@ export const GuidedOnboardingModal: React.FC<GuidedOnboardingModalProps> = ({
                     type="button"
                     onClick={() => {
                       setProviderChoice(prov.id);
+                      const nextBase = prov.id === 'custom' ? baseUrlInput : '';
+                      if (prov.id !== 'custom') {
+                        setBaseUrlInput('');
+                      }
                       if (apiKeyInput.trim()) {
                         discoverModelsForKey(
                           apiKeyInput,
                           prov.id,
-                          baseUrlInput,
+                          nextBase,
                           false
                         );
                       }
@@ -572,13 +608,13 @@ export const GuidedOnboardingModal: React.FC<GuidedOnboardingModalProps> = ({
             {providerChoice === 'custom' && (
               <div className="pt-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  OpenAI-Compatible Base URL
+                  Endpoint Base URL (auto-filled for detected providers)
                 </label>
                 <input
                   type="url"
                   value={baseUrlInput}
                   onChange={(e) => setBaseUrlInput(e.target.value)}
-                  placeholder="https://openrouter.ai/api/v1"
+                  placeholder="Optional custom endpoint URL"
                   className="w-full px-3.5 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono text-slate-900 focus:outline-none focus:border-slate-900"
                 />
               </div>
@@ -608,24 +644,24 @@ export const GuidedOnboardingModal: React.FC<GuidedOnboardingModalProps> = ({
               type="button"
               onClick={handleClearLlmKey}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear Key</span>
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>Save AI API Key</span>

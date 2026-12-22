@@ -18,11 +18,13 @@ import {
   Unplug,
   ArrowDownLeft,
   ArrowUpRight,
-  Code2,
   Loader2,
   Mail,
   Instagram,
   Facebook,
+  Link2,
+  SlidersHorizontal,
+  ChevronDown,
 } from 'lucide-react';
 import {
   ClientLead,
@@ -33,6 +35,7 @@ import { LlmProviderSettings } from './GuidedOnboardingModal';
 import { GmailChannelPanel } from './GmailChannelPanel';
 import { InstagramChannelPanel } from './InstagramChannelPanel';
 import { FacebookChannelPanel } from './FacebookChannelPanel';
+import { NangoIntegrationsPanel } from './NangoIntegrationsPanel';
 
 interface QualificationResult {
   score: number;
@@ -104,6 +107,7 @@ interface LeadIntakeAndWhatsAppViewProps {
     category: 'WEBSITE_LEAD' | 'CHANNEL_DISPATCH' | 'AI_TASK' | 'SYSTEM';
     channelOrTool: string;
   }) => void;
+  canManageChannels?: boolean;
 }
 
 function getTenantSessionHeaders(): Record<string, string> {
@@ -127,13 +131,51 @@ export const LeadIntakeAndWhatsAppView: React.FC<
   onLeadCaptured,
   onLeadMatched,
   onLogActivity,
+  canManageChannels = true,
 }) => {
   const [section, setSection] = useState<
-    'lead_form' | 'whatsapp' | 'gmail' | 'instagram' | 'facebook'
+    'lead_form' | 'whatsapp' | 'gmail' | 'instagram' | 'facebook' | 'nango'
   >('lead_form');
+
+  useEffect(() => {
+    if (!canManageChannels && section !== 'lead_form') {
+      setSection('lead_form');
+    }
+  }, [canManageChannels, section]);
   const [universalEmailConnected, setUniversalEmailConnected] = useState(false);
   const [instagramConnected, setInstagramConnected] = useState(false);
   const [facebookConnected, setFacebookConnected] = useState(false);
+  const [nangoConnectedCount, setNangoConnectedCount] = useState(0);
+  const [autopilotStatus, setAutopilotStatus] = useState<{
+    enabled: boolean;
+    autoReplyEmail: boolean;
+    autoReplyWhatsapp: boolean;
+    autoReplyInstagram: boolean;
+    autoReplyFacebook: boolean;
+    autoCaptureBookings: boolean;
+    lastSyncedAt: string | null;
+    recentEvents: Array<{
+      id: string;
+      channel: string;
+      type: string;
+      sender: string;
+      summary: string;
+      timestamp: string;
+    }>;
+    connectedChannels: {
+      email: boolean;
+      whatsapp: boolean;
+      instagram: boolean;
+      facebook: boolean;
+      calendar: boolean;
+    };
+  } | null>(null);
+  const [syncingAutopilot, setSyncingAutopilot] = useState(false);
+  const [autopilotNotice, setAutopilotNotice] = useState<string | null>(null);
+  const [autopilotExpanded, setAutopilotExpanded] = useState(false);
+  const [leadFormToolMode, setLeadFormToolMode] = useState<'match' | 'test'>(
+    'match'
+  );
   const [gmailPrefill, setGmailPrefill] = useState<{
     to: string;
     recipientName: string;
@@ -271,9 +313,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
     }
   }, []);
 
-  useEffect(() => {
-    fetchLeadFormConfig();
-    fetchWhatsAppStatus();
+  const syncChannelBadges = useCallback(() => {
     fetch('/api/universal-email/status', {
       credentials: 'include',
       headers: getTenantSessionHeaders(),
@@ -292,7 +332,117 @@ export const LeadIntakeAndWhatsAppView: React.FC<
         if (d?.ok) setInstagramConnected(Boolean(d.connected));
       })
       .catch(() => {});
-  }, [fetchLeadFormConfig, fetchWhatsAppStatus]);
+    fetch('/api/facebook/status', {
+      credentials: 'include',
+      headers: getTenantSessionHeaders(),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok) setFacebookConnected(Boolean(d.connected));
+      })
+      .catch(() => {});
+    fetch('/api/nango/connections', {
+      credentials: 'include',
+      headers: getTenantSessionHeaders(),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok && Array.isArray(d.connections)) {
+          const core = d.connections.filter((c: any) => {
+            const k = String(c?.providerConfigKey || '').toLowerCase();
+            return (
+              k.includes('gmail') ||
+              k.includes('google-mail') ||
+              k.includes('instagram') ||
+              k.includes('facebook') ||
+              k.includes('calendar') ||
+              k.includes('calendly')
+            );
+          });
+          setNangoConnectedCount(core.length);
+        }
+      })
+      .catch(() => {});
+    fetch('/api/autopilot/status', {
+      credentials: 'include',
+      headers: getTenantSessionHeaders(),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.ok && d.autopilot) {
+          setAutopilotStatus(d.autopilot);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const updateAutopilotSettings = async (patch: Record<string, boolean>) => {
+    try {
+      const res = await fetch('/api/autopilot/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.autopilot) {
+        setAutopilotStatus(data.autopilot);
+        if (typeof patch.autoReplyWhatsapp === 'boolean') {
+          setWaAutoReply(patch.autoReplyWhatsapp);
+        }
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleManualAutopilotSync = async () => {
+    setSyncingAutopilot(true);
+    setAutopilotNotice(null);
+    try {
+      const res = await fetch('/api/autopilot/sync-now', {
+        method: 'POST',
+        credentials: 'include',
+        headers: getTenantSessionHeaders(),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data?.error || 'Could not run channel sync right now.');
+      }
+      if (data.autopilot) setAutopilotStatus(data.autopilot);
+      const r = data.result || {};
+      const errNote =
+        Array.isArray(r.errors) && r.errors.length > 0
+          ? ` (${r.errors[0]})`
+          : '';
+      setAutopilotNotice(
+        `Synced all channels: ${r.leadsCaptured || 0} new leads, ${r.repliesSent || 0} auto-replies sent, ${r.bookingsCaptured || 0} bookings captured.${errNote}`
+      );
+      window.dispatchEvent(new CustomEvent('atelier:autopilot-synced'));
+    } catch (err: any) {
+      setAutopilotNotice(err?.message || 'Could not run channel sync right now.');
+    } finally {
+      setSyncingAutopilot(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchLeadFormConfig();
+    fetchWhatsAppStatus();
+    syncChannelBadges();
+    const badgeTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      syncChannelBadges();
+    }, 12000);
+    window.addEventListener('atelier:nango-connections-updated', syncChannelBadges);
+    return () => {
+      clearInterval(badgeTimer);
+      window.removeEventListener('atelier:nango-connections-updated', syncChannelBadges);
+    };
+  }, [fetchLeadFormConfig, fetchWhatsAppStatus, syncChannelBadges]);
 
   // Keep server workspace properties synced so WhatsApp AI & public form always use live inventory
   useEffect(() => {
@@ -804,48 +954,52 @@ export const LeadIntakeAndWhatsAppView: React.FC<
   };
 
   const fullFormUrl = formConfig ? `${origin}${formConfig.formPath}` : '';
-  const fullWebhookUrl = formConfig ? `${origin}${formConfig.webhookPath}` : '';
-  const iframeSnippet = fullFormUrl
-    ? `<iframe src="${fullFormUrl}" width="100%" height="680" style="border:0;border-radius:12px;" title="${
-        formConfig?.agencyName || 'Property'
-      } Inquiry Form"></iframe>`
-    : '';
 
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-50">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Page Header + Segmented Control */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+    <div className="flex-1 overflow-y-auto bg-[#FAF9F7]">
+      <div className="max-w-6xl mx-auto px-5 sm:px-8 py-6 space-y-6">
+        {/* Page Header + Editorial Underline Channel Switcher */}
+        <div className="border-b border-zinc-200/80 space-y-4">
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+            <div className="text-[11px] uppercase tracking-[0.14em] text-zinc-400">
+              Omnichannel Acquisition
+            </div>
+            <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-zinc-950 mt-0.5">
               Channels &amp; Lead Intake
             </h1>
-            <p className="text-sm text-slate-500 mt-1">
-              Capture website inquiries, match properties automatically, and
-              reply across WhatsApp, Email, Instagram, and Facebook.
+            <p className="text-sm text-zinc-500 mt-1">
+              Capture website inquiries, match properties automatically, and reply across WhatsApp, Email, Instagram, and Facebook.
             </p>
           </div>
 
-          <div className="inline-flex flex-wrap rounded-xl bg-slate-200/70 p-1 self-start sm:self-auto">
+          {!canManageChannels && (
+            <div className="px-4 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+              Channel configuration rights are restricted by your workspace administrator. You can view inbound website leads below.
+            </div>
+          )}
+
+          <div className="flex items-center gap-1 overflow-x-auto -mb-px">
             <button
               type="button"
               onClick={() => setSection('lead_form')}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === 'lead_form'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'border-zinc-950 text-zinc-950'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900'
               }`}
             >
               <Globe className="w-3.5 h-3.5" />
               Website Form
             </button>
+            {canManageChannels && (
+              <>
             <button
               type="button"
               onClick={() => setSection('whatsapp')}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === 'whatsapp'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'border-zinc-950 text-zinc-950'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900'
               }`}
             >
               <MessageSquare className="w-3.5 h-3.5" />
@@ -859,14 +1013,14 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             <button
               type="button"
               onClick={() => setSection('gmail')}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === 'gmail'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'border-zinc-950 text-zinc-950'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900'
               }`}
             >
               <Mail className="w-3.5 h-3.5" />
-              Email &amp; Gmail
+              Gmail
               {(Boolean(googleToken && googleEmail) ||
                 universalEmailConnected) && (
                 <span className="text-[11px] font-medium text-emerald-700">
@@ -877,10 +1031,10 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             <button
               type="button"
               onClick={() => setSection('instagram')}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === 'instagram'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'border-zinc-950 text-zinc-950'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900'
               }`}
             >
               <Instagram className="w-3.5 h-3.5" />
@@ -894,10 +1048,10 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             <button
               type="button"
               onClick={() => setSection('facebook')}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 section === 'facebook'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'border-zinc-950 text-zinc-950'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900'
               }`}
             >
               <Facebook className="w-3.5 h-3.5" />
@@ -908,8 +1062,310 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setSection('nango')}
+              className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                section === 'nango'
+                  ? 'border-zinc-950 text-zinc-950'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-900'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              Apps &amp; Calendars
+              {nangoConnectedCount > 0 && (
+                <span className="text-[11px] font-medium text-emerald-700 tabular-nums">
+                  · {nangoConnectedCount}
+                </span>
+              )}
+            </button>
+              </>
+            )}
           </div>
         </div>
+
+        {/* Sleek 1-Row 24/7 Autopilot Command Strip (Expandable Rules & Feed) */}
+        {autopilotStatus && (
+          <div className="bg-white border border-zinc-200/80 rounded-xl px-5 py-3 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs min-w-0">
+                <span className="font-semibold text-zinc-950">
+                  24/7 Autopilot
+                </span>
+                <span
+                  className={`font-medium ${
+                    autopilotStatus.enabled
+                      ? 'text-emerald-700'
+                      : 'text-zinc-500'
+                  }`}
+                >
+                  {autopilotStatus.enabled ? 'Active' : 'Paused'}
+                </span>
+                <span className="text-zinc-300" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-zinc-500 font-mono tabular-nums text-[11px]">
+                  {
+                    [
+                      autopilotStatus.autoReplyEmail,
+                      autopilotStatus.autoReplyWhatsapp,
+                      autopilotStatus.autoReplyInstagram,
+                      autopilotStatus.autoReplyFacebook,
+                      autopilotStatus.autoCaptureBookings,
+                    ].filter(Boolean).length
+                  }
+                  /5 rules enabled
+                </span>
+                {autopilotStatus.lastSyncedAt && (
+                  <>
+                    <span className="text-zinc-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-[11px] text-zinc-400 tabular-nums">
+                      Synced{' '}
+                      {new Date(autopilotStatus.lastSyncedAt).toLocaleTimeString(
+                        [],
+                        { hour: '2-digit', minute: '2-digit' }
+                      )}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAutopilotExpanded((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-500" />
+                  <span>Channel Rules</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+                      autopilotExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingAutopilot}
+                  onClick={() => void handleManualAutopilotSync()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      syncingAutopilot ? 'animate-spin' : ''
+                    }`}
+                  />
+                  {syncingAutopilot ? 'Syncing...' : 'Sync Inboxes'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateAutopilotSettings({
+                      enabled: !autopilotStatus.enabled,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    autopilotStatus.enabled
+                      ? 'bg-zinc-950 text-white hover:bg-zinc-800'
+                      : 'border border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-50'
+                  }`}
+                >
+                  {autopilotStatus.enabled ? 'Autopilot On' : 'Turn On'}
+                </button>
+              </div>
+            </div>
+
+            {autopilotNotice && (
+              <div className="text-xs text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-lg px-3 py-1.5">
+                {autopilotNotice}
+              </div>
+            )}
+
+            {autopilotExpanded && (
+              <div className="pt-3 border-t border-zinc-100 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs text-zinc-700">
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-[#FAF9F7] px-3 py-2 cursor-pointer">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={autopilotStatus.autoReplyEmail}
+                        onChange={(e) =>
+                          void updateAutopilotSettings({
+                            autoReplyEmail: e.target.checked,
+                          })
+                        }
+                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-950 shrink-0"
+                      />
+                      <span className="font-medium text-zinc-800 truncate">
+                        Gmail
+                      </span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium shrink-0 ${
+                        autopilotStatus.connectedChannels.email
+                          ? 'text-emerald-700'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {autopilotStatus.connectedChannels.email
+                        ? 'Live'
+                        : 'Offline'}
+                    </span>
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-[#FAF9F7] px-3 py-2 cursor-pointer">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={autopilotStatus.autoReplyWhatsapp}
+                        onChange={(e) =>
+                          void updateAutopilotSettings({
+                            autoReplyWhatsapp: e.target.checked,
+                          })
+                        }
+                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-950 shrink-0"
+                      />
+                      <span className="font-medium text-zinc-800 truncate">
+                        WhatsApp
+                      </span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium shrink-0 ${
+                        autopilotStatus.connectedChannels.whatsapp
+                          ? 'text-emerald-700'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {autopilotStatus.connectedChannels.whatsapp
+                        ? 'Live'
+                        : 'Offline'}
+                    </span>
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-[#FAF9F7] px-3 py-2 cursor-pointer">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={autopilotStatus.autoReplyInstagram}
+                        onChange={(e) =>
+                          void updateAutopilotSettings({
+                            autoReplyInstagram: e.target.checked,
+                          })
+                        }
+                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-950 shrink-0"
+                      />
+                      <span className="font-medium text-zinc-800 truncate">
+                        Instagram
+                      </span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium shrink-0 ${
+                        autopilotStatus.connectedChannels.instagram
+                          ? 'text-emerald-700'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {autopilotStatus.connectedChannels.instagram
+                        ? 'Live'
+                        : 'Offline'}
+                    </span>
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-[#FAF9F7] px-3 py-2 cursor-pointer">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={autopilotStatus.autoReplyFacebook}
+                        onChange={(e) =>
+                          void updateAutopilotSettings({
+                            autoReplyFacebook: e.target.checked,
+                          })
+                        }
+                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-950 shrink-0"
+                      />
+                      <span className="font-medium text-zinc-800 truncate">
+                        Facebook
+                      </span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium shrink-0 ${
+                        autopilotStatus.connectedChannels.facebook
+                          ? 'text-emerald-700'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {autopilotStatus.connectedChannels.facebook
+                        ? 'Live'
+                        : 'Offline'}
+                    </span>
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 bg-[#FAF9F7] px-3 py-2 cursor-pointer">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={autopilotStatus.autoCaptureBookings}
+                        onChange={(e) =>
+                          void updateAutopilotSettings({
+                            autoCaptureBookings: e.target.checked,
+                          })
+                        }
+                        className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-950 shrink-0"
+                      />
+                      <span className="font-medium text-zinc-800 truncate">
+                        Bookings
+                      </span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-medium shrink-0 ${
+                        autopilotStatus.connectedChannels.calendar
+                          ? 'text-emerald-700'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {autopilotStatus.connectedChannels.calendar
+                        ? 'Live'
+                        : 'Offline'}
+                    </span>
+                  </label>
+                </div>
+
+                {autopilotStatus.recentEvents.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                      Recent Automated Activity
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {autopilotStatus.recentEvents.slice(0, 4).map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="flex items-start justify-between gap-2 rounded-lg bg-[#FAF9F7] border border-zinc-200/70 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-zinc-900">
+                              {ev.channel} · {ev.sender}
+                            </span>
+                            <p className="text-zinc-600 truncate">
+                              {ev.summary}
+                            </p>
+                          </div>
+                          <span className="text-[10px] font-mono text-zinc-400 tabular-nums shrink-0">
+                            {new Date(ev.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ================================================================= */}
         {/* SECTION 1: WEBSITE LEAD FORM + AUTO-QUALIFICATION & MATCHING      */}
@@ -918,16 +1374,16 @@ export const LeadIntakeAndWhatsAppView: React.FC<
           <div className="space-y-6">
             {/* Shareable Link + Settings Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Shareable URLs & Embed */}
-              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+              {/* Shareable Lead Form */}
+              <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-xl p-6 space-y-5 flex flex-col justify-between">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-900">
-                      Shareable Lead Form &amp; Embed
+                    <h2 className="text-base font-semibold text-zinc-950">
+                      Shareable Buyer Inquiry Form
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Every submission saves directly to your CRM Leads table
-                      with matched listings.
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Share this page link in your social bio or campaigns—every
+                      submission saves to CRM Leads with matched listings.
                     </p>
                   </div>
                   {fullFormUrl && (
@@ -935,7 +1391,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       href={fullFormUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
                     >
                       Open Form
                       <ExternalLink className="w-3.5 h-3.5" />
@@ -944,106 +1400,38 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                 </div>
 
                 {loadingConfig ? (
-                  <div className="text-sm text-slate-500 py-4">
+                  <div className="text-sm text-zinc-500 py-4">
                     Loading your workspace lead form...
                   </div>
                 ) : (
-                  <div className="space-y-4">
-                    {/* Direct Link */}
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        Direct Inquiry Link (bio, ads, QR code, email signature)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          readOnly
-                          value={fullFormUrl}
-                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => copyText('form_url', fullFormUrl)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                        >
-                          {copiedKey === 'form_url' ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              Copy Link
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Iframe Embed */}
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        1-Line Website Embed (WordPress, Webflow, Squarespace,
-                        Wix)
-                      </label>
-                      <div className="flex items-start gap-2">
-                        <textarea
-                          readOnly
-                          rows={2}
-                          value={iframeSnippet}
-                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700 resize-none focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => copyText('embed', iframeSnippet)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                        >
-                          {copiedKey === 'embed' ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Code2 className="w-3.5 h-3.5" />
-                              Copy Embed
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* JSON Webhook */}
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                        Direct JSON Webhook (for custom forms or landing pages)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="text"
-                          readOnly
-                          value={fullWebhookUrl}
-                          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-700 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => copyText('webhook', fullWebhookUrl)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                        >
-                          {copiedKey === 'webhook' ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              Copy URL
-                            </>
-                          )}
-                        </button>
-                      </div>
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-zinc-700">
+                      Direct Inquiry Link
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={fullFormUrl}
+                        className="flex-1 rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs font-mono text-zinc-700 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copyText('form_url', fullFormUrl)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'form_url' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy Link
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1052,21 +1440,21 @@ export const LeadIntakeAndWhatsAppView: React.FC<
               {/* Form Behavior Settings */}
               <form
                 onSubmit={handleSaveFormSettings}
-                className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-5"
+                className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col justify-between gap-5"
               >
                 <div className="space-y-4">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-900">
+                    <h2 className="text-base font-semibold text-zinc-950">
                       Automation Settings
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
+                    <p className="text-xs text-zinc-500 mt-0.5">
                       Control branding and what happens automatically when a
                       buyer submits the form.
                     </p>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Agency Name Shown on Form
                     </label>
                     <input
@@ -1074,7 +1462,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       value={agencyNameInput}
                       onChange={(e) => setAgencyNameInput(e.target.value)}
                       placeholder="Atelier Estate"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                      className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2 text-sm text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
                     />
                   </div>
 
@@ -1083,10 +1471,10 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       type="checkbox"
                       checked={autoQualify}
                       onChange={(e) => setAutoQualify(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-zinc-950"
                     />
-                    <span className="text-xs text-slate-700 leading-relaxed">
-                      <strong className="block text-slate-900 font-medium">
+                    <span className="text-xs text-zinc-600 leading-relaxed">
+                      <strong className="block text-zinc-900 font-medium">
                         Auto-qualify &amp; match properties
                       </strong>
                       Score every new inquiry (Hot/Warm/Cold) and shortlist up
@@ -1099,10 +1487,10 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       type="checkbox"
                       checked={autoReplyWaOnForm}
                       onChange={(e) => setAutoReplyWaOnForm(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-zinc-950"
                     />
-                    <span className="text-xs text-slate-700 leading-relaxed">
-                      <strong className="block text-slate-900 font-medium">
+                    <span className="text-xs text-zinc-600 leading-relaxed">
+                      <strong className="block text-zinc-900 font-medium">
                         Auto-send matched listings on WhatsApp
                       </strong>
                       Requires WhatsApp Business connected in the next tab.
@@ -1113,7 +1501,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                 <div className="space-y-3">
                   {settingsNotice && (
                     <div
-                      className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                      className={`rounded-lg px-3 py-2 text-xs flex items-center gap-2 ${
                         settingsNotice.type === 'success'
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                           : 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -1130,7 +1518,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                   <button
                     type="submit"
                     disabled={savingSettings}
-                    className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors"
+                    className="w-full rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     {savingSettings ? 'Saving...' : 'Save Automation Settings'}
                   </button>
@@ -1138,167 +1526,191 @@ export const LeadIntakeAndWhatsAppView: React.FC<
               </form>
             </div>
 
-            {/* Interactive Test & Existing Lead Matching Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Left Column: Run Test Inquiry + Match Existing CRM Lead */}
-              <div className="lg:col-span-5 space-y-6">
-                {/* Match Existing CRM Lead */}
-                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">
-                      Match Existing CRM Lead
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Score any lead in your pipeline against your{' '}
-                      <span className="tabular-nums font-medium text-slate-700">
-                        {properties.length}
-                      </span>{' '}
-                      properties and draft a ready-to-send reply.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={selectedLeadId}
-                      onChange={(e) => setSelectedLeadId(e.target.value)}
-                      className="flex-1 min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
-                    >
-                      {leads.length === 0 ? (
-                        <option value="">No leads in CRM yet</option>
-                      ) : (
-                        leads.map((lead) => (
-                          <option key={lead.id} value={lead.id}>
-                            {lead.name} — {lead.budget} ({lead.propertyInterest}
-                            )
-                          </option>
-                        ))
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={matchingExisting || !selectedLeadId}
-                      onClick={handleMatchExistingLead}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {matchingExisting ? 'Matching...' : 'Match Properties'}
-                    </button>
-                  </div>
-
-                  {matchError && (
-                    <p className="text-xs text-rose-600">{matchError}</p>
-                  )}
+            {/* Interactive Test & Existing Lead Matching Grid (Segmented Single Left Panel) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Left Column: Segmented CRM Lead Matcher OR Live Form Test */}
+              <div className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-xl p-6 space-y-5">
+                <div className="inline-flex rounded-lg bg-zinc-100 p-1 w-full">
+                  <button
+                    type="button"
+                    onClick={() => setLeadFormToolMode('match')}
+                    className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      leadFormToolMode === 'match'
+                        ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                        : 'text-zinc-600 hover:text-zinc-950'
+                    }`}
+                  >
+                    Match CRM Lead
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLeadFormToolMode('test')}
+                    className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      leadFormToolMode === 'test'
+                        ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                        : 'text-zinc-600 hover:text-zinc-950'
+                    }`}
+                  >
+                    Test Live Form
+                  </button>
                 </div>
 
-                {/* Test Inquiry Simulator */}
-                <form
-                  onSubmit={handleSubmitTestLead}
-                  className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
-                >
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">
-                      Test Your Lead Form Live
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Submits a real inquiry through your public endpoint and
-                      adds it to your Leads tab.
-                    </p>
-                  </div>
+                {leadFormToolMode === 'match' ? (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="text-base font-semibold text-zinc-950">
+                        Match Existing CRM Lead
+                      </h2>
+                      <p className="text-xs text-zinc-500 mt-0.5">
+                        Score any lead in your pipeline against your{' '}
+                        <span className="tabular-nums font-medium text-zinc-700">
+                          {properties.length}
+                        </span>{' '}
+                        properties and draft a ready-to-send reply.
+                      </p>
+                    </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Buyer Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={testName}
-                        onChange={(e) => setTestName(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Phone / WhatsApp
-                      </label>
-                      <input
-                        type="text"
-                        value={testPhone}
-                        onChange={(e) => setTestPhone(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Budget
-                      </label>
-                      <input
-                        type="text"
-                        value={testBudget}
-                        onChange={(e) => setTestBudget(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Timeline
-                      </label>
+                    <div className="space-y-3">
                       <select
-                        value={testTimeline}
-                        onChange={(e) => setTestTimeline(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                        value={selectedLeadId}
+                        onChange={(e) => setSelectedLeadId(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
                       >
-                        <option value="Immediate">Immediate</option>
-                        <option value="Within 30 Days">Within 30 Days</option>
-                        <option value="60–90 Days">60–90 Days</option>
-                        <option value="Just Browsing">Just Browsing</option>
+                        {leads.length === 0 ? (
+                          <option value="">No leads in CRM yet</option>
+                        ) : (
+                          leads.map((lead) => (
+                            <option key={lead.id} value={lead.id}>
+                              {lead.name} — {lead.budget} (
+                              {lead.propertyInterest})
+                            </option>
+                          ))
+                        )}
                       </select>
+                      <button
+                        type="button"
+                        disabled={matchingExisting || !selectedLeadId}
+                        onClick={handleMatchExistingLead}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-950 px-3.5 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                        {matchingExisting
+                          ? 'Matching...'
+                          : 'Match Properties with AI'}
+                      </button>
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Preferred Area / Property Type
-                      </label>
-                      <input
-                        type="text"
-                        value={testInterest}
-                        onChange={(e) => setTestInterest(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
-                      />
-                    </div>
+
+                    {matchError && (
+                      <p className="text-xs text-rose-600">{matchError}</p>
+                    )}
                   </div>
+                ) : (
+                  <form onSubmit={handleSubmitTestLead} className="space-y-4">
+                    <div>
+                      <h2 className="text-base font-semibold text-zinc-950">
+                        Test Your Lead Form Live
+                      </h2>
+                      <p className="text-xs text-zinc-500 mt-0.5">
+                        Submits a real inquiry through your public endpoint and
+                        adds it to your Leads tab.
+                      </p>
+                    </div>
 
-                  {testLeadError && (
-                    <p className="text-xs text-rose-600">{testLeadError}</p>
-                  )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 mb-1">
+                          Buyer Name
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={testName}
+                          onChange={(e) => setTestName(e.target.value)}
+                          className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 mb-1">
+                          Phone / WhatsApp
+                        </label>
+                        <input
+                          type="text"
+                          value={testPhone}
+                          onChange={(e) => setTestPhone(e.target.value)}
+                          className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 mb-1">
+                          Budget
+                        </label>
+                        <input
+                          type="text"
+                          value={testBudget}
+                          onChange={(e) => setTestBudget(e.target.value)}
+                          className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 mb-1">
+                          Timeline
+                        </label>
+                        <select
+                          value={testTimeline}
+                          onChange={(e) => setTestTimeline(e.target.value)}
+                          className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                        >
+                          <option value="Immediate">Immediate</option>
+                          <option value="Within 30 Days">Within 30 Days</option>
+                          <option value="60–90 Days">60–90 Days</option>
+                          <option value="Just Browsing">Just Browsing</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-zinc-700 mb-1">
+                          Preferred Area / Property Type
+                        </label>
+                        <input
+                          type="text"
+                          value={testInterest}
+                          onChange={(e) => setTestInterest(e.target.value)}
+                          className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                    </div>
 
-                  <button
-                    type="submit"
-                    disabled={runningTestLead || !formConfig}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    {runningTestLead
-                      ? 'Capturing & Matching...'
-                      : 'Run Test Inquiry'}
-                  </button>
-                </form>
+                    {testLeadError && (
+                      <p className="text-xs text-rose-600">{testLeadError}</p>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={runningTestLead || !formConfig}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {runningTestLead
+                        ? 'Capturing & Matching...'
+                        : 'Run Test Inquiry'}
+                    </button>
+                  </form>
+                )}
               </div>
 
               {/* Right Column: Live Qualification, Matched Listings & Reply */}
-              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col">
-                <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 mb-4">
+              <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col">
+                <div className="flex items-center justify-between gap-3 border-b border-zinc-100 pb-4 mb-4">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-900">
+                    <h2 className="text-base font-semibold text-zinc-950">
                       Qualification &amp; Property Match Result
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
+                    <p className="text-xs text-zinc-500 mt-0.5">
                       Run a test inquiry or match an existing lead to preview
                       shortlisted listings and send a reply.
                     </p>
                   </div>
                   {activeMatch?.qualification.usedAiModel && (
-                    <span className="text-xs text-slate-500 shrink-0">
+                    <span className="text-xs text-zinc-500 shrink-0">
                       {activeMatch.qualification.usedAiModel}
                     </span>
                   )}
@@ -1306,26 +1718,26 @@ export const LeadIntakeAndWhatsAppView: React.FC<
 
                 {!activeMatch ? (
                   <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4">
-                    <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mb-3">
+                    <div className="w-11 h-11 rounded-xl bg-[#FAF9F7] border border-zinc-200/80 text-zinc-500 flex items-center justify-center mb-3">
                       <Sparkles className="w-5 h-5" />
                     </div>
-                    <p className="text-sm font-medium text-slate-800">
+                    <p className="text-sm font-medium text-zinc-900">
                       No match run yet
                     </p>
-                    <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                    <p className="text-xs text-zinc-500 mt-1 max-w-sm">
                       Select an existing lead and click{' '}
-                      <strong>Match Properties</strong>, or submit a test
-                      inquiry on the left to see instant scoring and matched
-                      listings.
+                      <strong>Match Properties</strong>, or switch to{' '}
+                      <strong>Test Live Form</strong> to preview instant scoring
+                      and matched listings.
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-5">
                     {/* Score Summary Strip */}
-                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div className="rounded-xl bg-[#FAF9F7] border border-zinc-200/80 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2.5">
-                          <span className="text-sm font-semibold text-slate-900">
+                          <span className="text-sm font-semibold text-zinc-950">
                             {activeMatch.leadName}
                           </span>
                           <span
@@ -1334,24 +1746,24 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                 ? 'text-emerald-700'
                                 : activeMatch.qualification.tier === 'Warm'
                                 ? 'text-amber-700'
-                                : 'text-slate-600'
+                                : 'text-zinc-600'
                             }`}
                           >
                             {activeMatch.qualification.tier} Lead
                           </span>
                         </div>
-                        <p className="text-xs text-slate-600 mt-1">
+                        <p className="text-xs text-zinc-600 mt-1">
                           {activeMatch.qualification.summary}
                         </p>
                       </div>
                       <div className="text-right shrink-0">
-                        <div className="text-2xl font-semibold text-slate-900 tabular-nums">
+                        <div className="text-2xl font-semibold text-zinc-950 font-mono tabular-nums">
                           {activeMatch.qualification.score}
-                          <span className="text-xs font-normal text-slate-500">
+                          <span className="text-xs font-normal text-zinc-500">
                             /100
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500">
+                        <div className="text-[11px] text-zinc-500">
                           Readiness Score
                         </div>
                       </div>
@@ -1359,12 +1771,12 @@ export const LeadIntakeAndWhatsAppView: React.FC<
 
                     {/* Matched Properties */}
                     <div>
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2.5">
                         Top Matched Properties
                       </h3>
                       {activeMatch.qualification.matchedProperties.length ===
                       0 ? (
-                        <p className="text-xs text-slate-500">
+                        <p className="text-xs text-zinc-500">
                           Add active listings in the Properties tab to match
                           buyers automatically.
                         </p>
@@ -1374,18 +1786,18 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                             (prop) => (
                               <div
                                 key={prop.id}
-                                className="rounded-xl border border-slate-200 p-3.5 flex items-center justify-between gap-3"
+                                className="rounded-lg border border-zinc-200/80 p-3.5 flex items-center justify-between gap-3"
                               >
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-2">
-                                    <span className="text-sm font-medium text-slate-900 truncate">
+                                    <span className="text-sm font-medium text-zinc-950 truncate">
                                       {prop.title}
                                     </span>
                                     <span className="text-xs font-medium text-emerald-700 tabular-nums shrink-0">
                                       {prop.matchScore}% match
                                     </span>
                                   </div>
-                                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500">
                                     <span className="inline-flex items-center gap-1">
                                       <MapPin className="w-3 h-3" />
                                       {prop.neighborhood}
@@ -1403,11 +1815,11 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                       </span>
                                     )}
                                   </div>
-                                  <p className="text-xs text-slate-500 mt-1">
+                                  <p className="text-xs text-zinc-500 mt-1">
                                     {prop.reason}
                                   </p>
                                 </div>
-                                <div className="text-sm font-semibold text-slate-900 tabular-nums shrink-0">
+                                <div className="text-sm font-semibold text-zinc-950 font-mono tabular-nums shrink-0">
                                   {prop.priceFormatted}
                                 </div>
                               </div>
@@ -1420,13 +1832,13 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                     {/* Ready-to-Send Reply */}
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        <label className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
                           Ready-to-Send Buyer Reply
                         </label>
                         <button
                           type="button"
                           onClick={() => copyText('reply', editableReply)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 hover:text-zinc-950 cursor-pointer"
                         >
                           {copiedKey === 'reply' ? (
                             <>
@@ -1445,12 +1857,12 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         rows={5}
                         value={editableReply}
                         onChange={(e) => setEditableReply(e.target.value)}
-                        className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-800 leading-relaxed focus:border-slate-900 focus:outline-none"
+                        className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] p-3 text-xs text-zinc-900 leading-relaxed focus:bg-white focus:border-zinc-900 focus:outline-none"
                       />
 
                       {matchedWaNotice && (
                         <div
-                          className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                          className={`rounded-lg px-3 py-2 text-xs flex items-center gap-2 ${
                             matchedWaNotice.type === 'success'
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               : 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -1466,9 +1878,9 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <span className="text-xs text-slate-500">
+                        <span className="text-xs text-zinc-500">
                           Recipient:{' '}
-                          <strong className="text-slate-700 font-medium">
+                          <strong className="text-zinc-800 font-medium">
                             {activeMatch.leadPhone ||
                               activeMatch.leadEmail ||
                               'No contact saved'}
@@ -1488,7 +1900,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                   });
                                   setSection('gmail');
                                 }}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 <Mail className="w-3.5 h-3.5" />
                                 Review in Gmail
@@ -1499,7 +1911,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                               type="button"
                               disabled={sendingMatchedWa || !editableReply.trim()}
                               onClick={handleSendMatchedReplyOnWhatsApp}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
                               {sendingMatchedWa
@@ -1510,7 +1922,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                             <button
                               type="button"
                               onClick={() => setSection('whatsapp')}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
                               Connect WhatsApp to Send
@@ -1534,19 +1946,19 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             {/* QR Pairing + Send Message Row */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* QR Code Pairing Card */}
-              <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-xl p-6 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 pb-4">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-900">
+                    <h2 className="text-base font-semibold text-zinc-950">
                       Link Your WhatsApp
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
+                    <p className="text-xs text-zinc-500 mt-0.5">
                       Connect with an 8-digit pairing code or QR scan—works with
                       WhatsApp and WhatsApp Business.
                     </p>
                   </div>
                   {loadingWa ? (
-                    <span className="text-xs text-slate-500">Checking...</span>
+                    <span className="text-xs text-zinc-500">Checking...</span>
                   ) : waStatus?.connected ? (
                     <div className="flex items-center gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
@@ -1557,7 +1969,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         type="button"
                         disabled={disconnectingWa}
                         onClick={handleDisconnectWhatsApp}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-rose-700 hover:border-rose-200 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:text-rose-700 hover:border-rose-200 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Unplug className="w-3 h-3" />
                         Disconnect
@@ -1574,7 +1986,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       Waiting for phone confirmation
                     </span>
                   ) : (
-                    <span className="text-xs font-medium text-slate-500">
+                    <span className="text-xs font-medium text-zinc-500">
                       Not connected
                     </span>
                   )}
@@ -1582,14 +1994,14 @@ export const LeadIntakeAndWhatsAppView: React.FC<
 
                 {/* Method Switcher (hidden once connected) */}
                 {!waStatus?.connected && (
-                  <div className="inline-flex rounded-xl bg-slate-100 p-1">
+                  <div className="inline-flex rounded-lg bg-zinc-100 p-1">
                     <button
                       type="button"
                       onClick={() => setWaPairMode('code')}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         waPairMode === 'code'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                          : 'text-zinc-600 hover:text-zinc-950'
                       }`}
                     >
                       8-Digit Phone Code (Recommended)
@@ -1597,10 +2009,10 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                     <button
                       type="button"
                       onClick={() => setWaPairMode('qr')}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         waPairMode === 'qr'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                          : 'text-zinc-600 hover:text-zinc-950'
                       }`}
                     >
                       Scan QR Code
@@ -1613,7 +2025,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                   {/* Left: Connected State OR Phone Code OR QR Box */}
                   <div className="sm:col-span-6 flex flex-col items-center justify-center">
                     {waStatus?.connected ? (
-                      <div className="w-full rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 text-center space-y-2.5">
+                      <div className="w-full rounded-xl border border-emerald-200 bg-emerald-50/70 p-6 text-center space-y-2.5">
                         <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
                           <CheckCircle2 className="w-6 h-6" />
                         </div>
@@ -1629,14 +2041,14 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         </p>
                       </div>
                     ) : waPairMode === 'code' ? (
-                      <div className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 p-5 space-y-4">
+                      <div className="w-full rounded-xl border border-zinc-200/80 bg-[#FAF9F7] p-5 space-y-4">
                         {waStatus?.status === 'pairing_code_ready' &&
                         waStatus.pairingCode ? (
                           <div className="text-center space-y-3">
-                            <p className="text-xs font-medium text-slate-600">
+                            <p className="text-xs font-medium text-zinc-600">
                               Enter this code in WhatsApp on your phone:
                             </p>
-                            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-2xl font-bold tracking-[0.22em] font-mono text-slate-900 select-all">
+                            <div className="rounded-lg border border-zinc-200 bg-white px-4 py-3 text-2xl font-bold tracking-[0.22em] font-mono text-zinc-950 select-all">
                               {waStatus.pairingCode}
                             </div>
                             <div className="flex items-center justify-center gap-3 pt-1">
@@ -1648,7 +2060,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                     waStatus.pairingCode || ''
                                   )
                                 }
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
                               >
                                 {copiedKey === 'pair_code' ? (
                                   <>
@@ -1675,7 +2087,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                       : prev
                                   )
                                 }
-                                className="text-xs font-medium text-slate-500 hover:text-slate-900"
+                                className="text-xs font-medium text-zinc-500 hover:text-zinc-950 cursor-pointer"
                               >
                                 Change Number
                               </button>
@@ -1687,7 +2099,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                             className="space-y-3"
                           >
                             <div>
-                              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                                 Your WhatsApp Number (with country code)
                               </label>
                               <input
@@ -1698,13 +2110,13 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                   setPairPhoneInput(e.target.value)
                                 }
                                 placeholder="e.g. 919876543210 or 13105550199"
-                                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                                className="w-full rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-sm font-mono text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
                               />
                             </div>
                             <button
                               type="submit"
                               disabled={requestingCode}
-                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
                             >
                               {requestingCode ? (
                                 <>
@@ -1720,7 +2132,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       </div>
                     ) : waStatus?.status === 'qr_ready' && waStatus.qrDataUrl ? (
                       <div className="flex flex-col items-center gap-3">
-                        <div className="p-3 rounded-2xl border border-slate-200 bg-white shadow-xs">
+                        <div className="p-3 rounded-xl border border-zinc-200 bg-white">
                           <img
                             src={waStatus.qrDataUrl}
                             alt="Scan this QR code with WhatsApp on your phone"
@@ -1731,7 +2143,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                           type="button"
                           disabled={startingQr}
                           onClick={() => handleStartWhatsAppQr(true)}
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-950 cursor-pointer"
                         >
                           <RefreshCw
                             className={`w-3.5 h-3.5 ${
@@ -1742,8 +2154,8 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         </button>
                       </div>
                     ) : (
-                      <div className="w-full rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-3">
-                        <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center mx-auto">
+                      <div className="w-full rounded-xl border border-dashed border-zinc-300 bg-[#FAF9F7] p-6 text-center space-y-3">
+                        <div className="w-12 h-12 rounded-xl bg-white border border-zinc-200 text-zinc-700 flex items-center justify-center mx-auto">
                           {startingQr || waStatus?.status === 'connecting' ? (
                             <Loader2 className="w-6 h-6 animate-spin" />
                           ) : (
@@ -1751,12 +2163,12 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                           )}
                         </div>
                         <div>
-                          <p className="text-xs font-medium text-slate-900">
+                          <p className="text-xs font-medium text-zinc-900">
                             {startingQr || waStatus?.status === 'connecting'
                               ? 'Connecting to WhatsApp...'
                               : 'Link by scanning QR code'}
                           </p>
-                          <p className="text-[11px] text-slate-500 mt-1">
+                          <p className="text-[11px] text-zinc-500 mt-1">
                             If QR scan fails on mobile, switch to the 8-Digit
                             Phone Code tab.
                           </p>
@@ -1765,7 +2177,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                           type="button"
                           disabled={startingQr}
                           onClick={() => handleStartWhatsAppQr(false)}
-                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                          className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                         >
                           <QrCode className="w-3.5 h-3.5" />
                           {startingQr ? 'Starting...' : 'Generate QR Code'}
@@ -1776,12 +2188,12 @@ export const LeadIntakeAndWhatsAppView: React.FC<
 
                   {/* Right: 3-Step Instructions */}
                   <div className="sm:col-span-6 space-y-4">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                      <Smartphone className="w-4 h-4 text-slate-600" />
+                    <div className="flex items-center gap-2 text-xs font-semibold text-zinc-950">
+                      <Smartphone className="w-4 h-4 text-zinc-600" />
                       How to connect
                     </div>
                     {waPairMode === 'code' && !waStatus?.connected ? (
-                      <ol className="space-y-2.5 text-xs text-slate-600 list-decimal list-inside leading-relaxed">
+                      <ol className="space-y-2.5 text-xs text-zinc-600 list-decimal list-inside leading-relaxed">
                         <li>
                           Enter your WhatsApp number with country code and click{' '}
                           <strong>Get 8-Digit Pairing Code</strong>.
@@ -1798,7 +2210,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         </li>
                       </ol>
                     ) : (
-                      <ol className="space-y-2.5 text-xs text-slate-600 list-decimal list-inside leading-relaxed">
+                      <ol className="space-y-2.5 text-xs text-zinc-600 list-decimal list-inside leading-relaxed">
                         <li>
                           Open <strong>WhatsApp</strong> or{' '}
                           <strong>WhatsApp Business</strong> on your phone.
@@ -1814,23 +2226,23 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         </li>
                       </ol>
                     )}
-                    <p className="text-[11px] text-slate-500 pt-1">
+                    <p className="text-[11px] text-zinc-500 pt-1">
                       This page updates automatically once pairing completes.
                     </p>
                   </div>
                 </div>
 
                 {/* Auto-Reply Toggle + AI Instructions */}
-                <div className="border-t border-slate-100 pt-4 space-y-3">
+                <div className="border-t border-zinc-100 pt-4 space-y-3">
                   <label className="flex items-start gap-3 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={waAutoReply}
                       onChange={(e) => handleToggleWaAutoReply(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-zinc-950"
                     />
-                    <span className="text-xs text-slate-700 leading-relaxed">
-                      <strong className="block text-slate-900 font-medium">
+                    <span className="text-xs text-zinc-600 leading-relaxed">
+                      <strong className="block text-zinc-900 font-medium">
                         AI conversational auto-reply to incoming buyer messages
                       </strong>
                       Remembers each buyer&apos;s chat history, answers
@@ -1840,7 +2252,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                   </label>
 
                   <div className="pl-7 space-y-2">
-                    <label className="block text-[11px] font-medium text-slate-600">
+                    <label className="block text-[11px] font-medium text-zinc-600">
                       Assistant Instructions (optional — tone, language,
                       neighborhoods, office hours)
                     </label>
@@ -1850,13 +2262,13 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         value={waAssistantPrompt}
                         onChange={(e) => setWaAssistantPrompt(e.target.value)}
                         placeholder="e.g. Reply warmly in English or Hinglish. Offer site visits between 10am–6pm."
-                        className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                        className="flex-1 rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none"
                       />
                       <button
                         type="button"
                         disabled={savingWaPrompt}
                         onClick={handleSaveWaAssistantPrompt}
-                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                        className="rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {savingWaPrompt ? 'Saving...' : 'Save'}
                       </button>
@@ -1866,7 +2278,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
 
                 {(waConnectNotice || waStatus?.lastError) && (
                   <div
-                    className={`rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                    className={`rounded-lg px-3.5 py-2.5 text-xs flex items-center gap-2 ${
                       waConnectNotice?.type === 'success'
                         ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                         : 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -1885,21 +2297,21 @@ export const LeadIntakeAndWhatsAppView: React.FC<
               {/* Send WhatsApp Message */}
               <form
                 onSubmit={handleSendTestWhatsApp}
-                className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-4"
+                className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-4">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-900">
+                    <h2 className="text-base font-semibold text-zinc-950">
                       Send WhatsApp Message
                     </h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
+                    <p className="text-xs text-zinc-500 mt-0.5">
                       Send a direct message from your linked WhatsApp number to
                       any buyer.
                     </p>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Recipient Phone (with country code)
                     </label>
                     <input
@@ -1908,20 +2320,20 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       value={sendToPhone}
                       onChange={(e) => setSendToPhone(e.target.value)}
                       placeholder="+91 98765 43210 or +1 310 555 0199"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                      className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none"
                     />
                   </div>
 
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
-                      <label className="block text-xs font-medium text-slate-700">
+                      <label className="block text-xs font-medium text-zinc-700">
                         Message
                       </label>
                       <button
                         type="button"
                         disabled={draftingWaReply}
                         onClick={handleDraftWaMessage}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-950 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         {draftingWaReply ? 'Drafting...' : 'AI Draft'}
@@ -1933,7 +2345,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       value={sendMessageText}
                       onChange={(e) => setSendMessageText(e.target.value)}
                       placeholder="Type your message, or type a quick note (e.g. 'follow up on 3BHK visit') and click AI Draft..."
-                      className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none resize-none"
+                      className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] p-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none resize-none"
                     />
                   </div>
                 </div>
@@ -1941,7 +2353,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                 <div className="space-y-3">
                   {waSendNotice && (
                     <div
-                      className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                      className={`rounded-lg px-3 py-2 text-xs flex items-center gap-2 ${
                         waSendNotice.type === 'success'
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                           : 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -1959,7 +2371,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                   <button
                     type="submit"
                     disabled={sendingWaTest || !waStatus?.connected}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
                     {sendingWaTest
@@ -1973,13 +2385,13 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             </div>
 
             {/* Recent WhatsApp Activity */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col">
-              <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 mb-4">
+            <div className="bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col">
+              <div className="flex items-center justify-between gap-3 border-b border-zinc-100 pb-4 mb-4">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900">
+                  <h2 className="text-base font-semibold text-zinc-950">
                     Recent WhatsApp Activity
                   </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-zinc-500 mt-0.5">
                     Inbound buyer inquiries and outbound replies logged for this
                     workspace.
                   </p>
@@ -1987,7 +2399,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                 <button
                   type="button"
                   onClick={() => fetchWhatsAppStatus(false)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Refresh
@@ -1997,13 +2409,13 @@ export const LeadIntakeAndWhatsAppView: React.FC<
               {!waStatus?.recentMessages ||
               waStatus.recentMessages.length === 0 ? (
                 <div className="flex flex-col items-center justify-center text-center py-8 px-4">
-                  <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mb-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#FAF9F7] border border-zinc-200/80 text-zinc-500 flex items-center justify-center mb-3">
                     <MessageSquare className="w-5 h-5" />
                   </div>
-                  <p className="text-sm font-medium text-slate-800">
+                  <p className="text-sm font-medium text-zinc-900">
                     No WhatsApp messages yet
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                  <p className="text-xs text-zinc-500 mt-1 max-w-sm">
                     Once your phone is linked via QR code, incoming buyer
                     messages and replies sent from the CRM will appear here.
                   </p>
@@ -2013,7 +2425,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                   {waStatus.recentMessages.map((msg) => (
                     <div
                       key={msg.id}
-                      className="rounded-xl border border-slate-200 p-3.5 flex items-start justify-between gap-3"
+                      className="rounded-lg border border-zinc-200/80 p-3.5 flex items-start justify-between gap-3"
                     >
                       <div className="min-w-0 flex items-start gap-2.5">
                         <div
@@ -2031,19 +2443,19 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-slate-900">
+                            <span className="text-xs font-semibold text-zinc-950">
                               {msg.name}
                             </span>
-                            <span className="text-[11px] font-mono text-slate-500">
+                            <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
                               {msg.phone}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap break-words">
+                          <p className="text-xs text-zinc-600 mt-1 whitespace-pre-wrap break-words">
                             {msg.body}
                           </p>
                         </div>
                       </div>
-                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                      <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
                         {new Date(msg.timestamp).toLocaleTimeString([], {
                           hour: '2-digit',
                           minute: '2-digit',
@@ -2102,6 +2514,16 @@ export const LeadIntakeAndWhatsAppView: React.FC<
             onConnectionChange={setFacebookConnected}
             onInstagramAutoConnected={setInstagramConnected}
             onLeadCaptured={onLeadCaptured}
+            onLogActivity={onLogActivity}
+          />
+        )}
+
+        {/* ================================================================= */}
+        {/* SECTION 6: NANGO 3RD-PARTY OAUTH & CRM INTEGRATIONS               */}
+        {/* ================================================================= */}
+        {section === 'nango' && (
+          <NangoIntegrationsPanel
+            onConnectionsUpdated={(list) => setNangoConnectedCount(list.length)}
             onLogActivity={onLogActivity}
           />
         )}

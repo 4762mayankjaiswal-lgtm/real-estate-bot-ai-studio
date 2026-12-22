@@ -297,3 +297,63 @@ export interface LeadReminder {
 }
 
 export type ToolConnectionConfig = ToolConnection;
+
+export type BuyerVerdict =
+  | 'Verified Real Buyer'
+  | 'Negotiating Offer'
+  | 'Warm Nurture'
+  | 'Window Shopper';
+
+export interface NegotiationPlaybookConfig {
+  agentPersonaName: string;
+  negotiationStyle: 'consultative' | 'firm_anchor' | 'fast_close';
+  maxDiscountPct: number;
+  maxClosingCredit: number;
+  commissionFloorPct: number;
+  requirePreApproval: boolean;
+  customScriptInstructions: string;
+  autoDialNewLeads?: boolean;
+  maxCallTurns?: number;
+}
+
+export interface VoiceCallTranscriptTurn {
+  id: string;
+  speaker: 'AI Negotiator' | 'Lead';
+  text: string;
+  timestamp: string;
+}
+
+export interface VoiceCallDealExtraction {
+  verifiedBudget: string;
+  targetOfferPrice: string;
+  discountPctRequested: number;
+  withinFloorGuardrail: boolean;
+  financingStatus: 'Cash Buyer' | 'Pre-Approved' | 'Mortgage Needed' | 'Unverified';
+  timeline: string;
+  decisionMaker: boolean;
+  motivation: string;
+  objections: string[];
+  concessionsProposed: string;
+  buyerIntentScore: number;
+  verdict: BuyerVerdict;
+  recommendedNextStep: string;
+  dealSummary: string;
+}
+
+export interface VoiceCallRecord {
+  id: string;
+  leadId: string;
+  leadName: string;
+  leadPhone: string;
+  propertyTitle: string;
+  listPrice: number;
+  callMode: 'Browser Voice Call' | 'Telnyx Phone' | 'Twilio Phone' | 'Auto-Pilot Qualification';
+  status: 'Completed' | 'Active' | 'Dialing' | 'Failed';
+  externalCallId?: string;
+  triggerSource?: string;
+  transcript: VoiceCallTranscriptTurn[];
+  extraction: VoiceCallDealExtraction;
+  createdAt: string;
+  updatedAt: string;
+}
+

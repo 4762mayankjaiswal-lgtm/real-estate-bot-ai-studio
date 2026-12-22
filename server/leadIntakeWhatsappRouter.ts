@@ -11,6 +11,7 @@ import {
   appendLeadToTenantWorkspace,
   registerAssetRoute,
   findTenantByMetaAsset,
+  getTenantIsolationSummary,
 } from './tenantStore';
 import {
   startWhatsAppQrSession,
@@ -28,6 +29,12 @@ import {
   sendUniversalEmailMessage,
   type UniversalEmailConfig,
 } from './universalEmailService';
+import {
+  getTenantNangoEmailConnection,
+  sendEmailViaNangoProxy,
+  fetchInboxViaNangoProxy,
+  disconnectTenantNangoByProvider,
+} from './nangoRouter';
 
 export interface MatchedPropertyResult {
   id: string;
@@ -64,6 +71,12 @@ export interface LeadIntakeRouterDeps {
     baseUrl: string;
     apiKey: string;
   };
+  onPublicLeadCaptured?: (params: {
+    tenantId: string;
+    lead: any;
+    agencyName: string;
+    rawBody: any;
+  }) => Promise<void> | void;
 }
 
 function maskToken(val: string): string {
@@ -756,6 +769,230 @@ async function sendWhatsAppCloudMessage(
   }
 }
 
+export async function handleIncomingQrMessageForTenant(
+  msg: IncomingWhatsAppQrMessage,
+  deps: LeadIntakeRouterDeps
+): Promise<void> {
+  const tenantId = msg.tenantId;
+  const textBody = sanitizeText(msg.textBody, 800);
+  const senderName = sanitizeText(msg.senderName, 100) || `WhatsApp ${msg.fromPhone}`;
+  const fromPhone = sanitizeText(msg.fromPhone, 40);
+  if (!fromPhone || !textBody) return;
+
+  const phoneKey = normalizePhoneDigits(fromPhone) || fromPhone;
+  const vault = loadTenantVault(tenantId) as any;
+  const ws = loadTenantWorkspace(tenantId) || {};
+  const properties = Array.isArray(ws.properties) ? ws.properties : [];
+  const humanAgents = Array.isArray(ws.humanAgents) ? ws.humanAgents : [];
+  const agencyName =
+    vault.configs?.lead_form?.agencyName || 'Atelier Estate';
+  const waCfg = vault.configs?.whatsapp_clean || {};
+  const conversations: Record<string, ConversationTurn[]> =
+    waCfg.conversations && typeof waCfg.conversations === 'object'
+      ? waCfg.conversations
+      : {};
+  const priorHistory: ConversationTurn[] = Array.isArray(conversations[phoneKey])
+    ? conversations[phoneKey]
+    : [];
+
+  const aiConvo = await generateWhatsAppConversationReply({
+    tenantId,
+    senderName,
+    fromPhone,
+    latestMessage: textBody,
+    history: priorHistory,
+    properties,
+    agencyName,
+    assistantPrompt: waCfg.assistantPrompt,
+    deps,
+  });
+
+  // Upsert CRM lead by phone number so multi-turn WhatsApp chats update the same lead cleanly
+  const existingLeads = Array.isArray(ws.leads) ? [...ws.leads] : [];
+  const existingIdx = existingLeads.findIndex(
+    (l: any) => l && normalizePhoneDigits(l.phone || '') === phoneKey && phoneKey.length >= 7
+  );
+
+  if (existingIdx >= 0) {
+    const prev = existingLeads[existingIdx];
+    existingLeads[existingIdx] = {
+      ...prev,
+      name: prev.name && !prev.name.startsWith('WhatsApp ') ? prev.name : senderName,
+      budget: aiConvo.extractedBudget || prev.budget || 'Discussing on WhatsApp',
+      timeline: aiConvo.extractedTimeline || prev.timeline || 'Immediate',
+      propertyInterest:
+        aiConvo.extractedInterest ||
+        aiConvo.matchedProperties[0]?.title ||
+        prev.propertyInterest,
+      qualificationScore: Math.max(Number(prev.qualificationScore || 0), aiConvo.score),
+      lastContacted: 'Messaged on WhatsApp just now',
+      notes: `${aiConvo.summary} (Latest: "${textBody.slice(0, 120)}")`,
+      matchedProperties: aiConvo.matchedProperties,
+      suggestedReply: aiConvo.replyText,
+      serverAutoCaptured: true,
+    };
+    saveTenantWorkspace(tenantId, { ...ws, leads: existingLeads });
+  } else {
+    const newLead = {
+      id: `wa_qr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      name: senderName,
+      email: 'Not provided',
+      phone: fromPhone,
+      source: 'WhatsApp',
+      budget: aiConvo.extractedBudget || 'Discussing on WhatsApp',
+      timeline: aiConvo.extractedTimeline || 'Immediate',
+      propertyInterest:
+        aiConvo.extractedInterest ||
+        aiConvo.matchedProperties[0]?.title ||
+        textBody.slice(0, 80),
+      qualificationScore: aiConvo.score,
+      status: 'AI Qualified',
+      assignedEmployeeId: 'marcus',
+      assignedHumanAgentId: humanAgents[0]?.id || undefined,
+      lastContacted: 'Messaged on WhatsApp just now',
+      notes: `${aiConvo.summary} (WhatsApp: "${textBody.slice(0, 120)}")`,
+      matchedProperties: aiConvo.matchedProperties,
+      suggestedReply: aiConvo.replyText,
+      serverAutoCaptured: true,
+      createdAt: new Date().toISOString(),
+    };
+    appendLeadToTenantWorkspace(tenantId, newLead);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedHistory: ConversationTurn[] = [
+    ...priorHistory,
+    { role: 'buyer' as const, text: textBody, timestamp: nowIso },
+  ].slice(-12);
+
+  const prevMsgs = Array.isArray(waCfg.recentMessages) ? waCfg.recentMessages : [];
+  const updatedMsgs = [
+    {
+      id: msg.messageId || `wa_in_${Date.now()}`,
+      direction: 'inbound',
+      phone: fromPhone,
+      name: senderName,
+      body: textBody,
+      timestamp: nowIso,
+    },
+    ...prevMsgs,
+  ].slice(0, 20);
+
+  vault.configs = vault.configs || {};
+  vault.configs.whatsapp_clean = {
+    ...waCfg,
+    recentMessages: updatedMsgs,
+    conversations: {
+      ...conversations,
+      [phoneKey]: updatedHistory,
+    },
+    updatedAt: nowIso,
+  };
+
+  // Record in unified autopilot event stream
+  const autoCfg = vault.configs.autopilot || {};
+  const prevAutoEvents = Array.isArray(autoCfg.recentEvents) ? autoCfg.recentEvents : [];
+  vault.configs.autopilot = {
+    ...autoCfg,
+    recentEvents: [
+      {
+        id: `ev_wa_${msg.messageId || Date.now()}`,
+        channel: 'WhatsApp',
+        type: 'received_lead',
+        sender: senderName,
+        summary: `Received WhatsApp message: "${textBody.slice(0, 100)}"`,
+        timestamp: nowIso,
+      },
+      ...prevAutoEvents,
+    ].slice(0, 40),
+  };
+  saveTenantVault(tenantId, vault);
+
+  if (waCfg.autoReplyEnabled) {
+    const replyRes = await sendWhatsAppQrMessage(
+      tenantId,
+      fromPhone,
+      aiConvo.replyText,
+      msg.replyJid
+    );
+    if (replyRes.ok) {
+      const latestVault = loadTenantVault(tenantId) as any;
+      const latestWaCfg = latestVault.configs?.whatsapp_clean || {};
+      const latestMsgs = Array.isArray(latestWaCfg.recentMessages)
+        ? latestWaCfg.recentMessages
+        : [];
+      const latestConvos =
+        latestWaCfg.conversations && typeof latestWaCfg.conversations === 'object'
+          ? latestWaCfg.conversations
+          : {};
+      const replyIso = new Date().toISOString();
+      const historyWithReply: ConversationTurn[] = [
+        ...(Array.isArray(latestConvos[phoneKey]) ? latestConvos[phoneKey] : updatedHistory),
+        { role: 'agent' as const, text: aiConvo.replyText, timestamp: replyIso },
+      ].slice(-12);
+
+      latestVault.configs = latestVault.configs || {};
+      latestVault.configs.whatsapp_clean = {
+        ...latestWaCfg,
+        recentMessages: [
+          {
+            id: replyRes.messageId || `wa_auto_${Date.now()}`,
+            direction: 'outbound',
+            phone: replyRes.to,
+            name: senderName,
+            body: aiConvo.replyText,
+            timestamp: replyIso,
+          },
+          ...latestMsgs,
+        ].slice(0, 20),
+        conversations: {
+          ...latestConvos,
+          [phoneKey]: historyWithReply,
+        },
+        updatedAt: replyIso,
+      };
+      const latestAutoCfg = latestVault.configs.autopilot || {};
+      const latestAutoEvents = Array.isArray(latestAutoCfg.recentEvents)
+        ? latestAutoCfg.recentEvents
+        : [];
+      latestVault.configs.autopilot = {
+        ...latestAutoCfg,
+        recentEvents: [
+          {
+            id: `ev_wa_reply_${replyRes.messageId || Date.now()}`,
+            channel: 'WhatsApp',
+            type: 'auto_replied',
+            sender: senderName,
+            summary: `Auto-replied on WhatsApp: "${aiConvo.replyText.slice(0, 100)}"`,
+            timestamp: replyIso,
+          },
+          ...latestAutoEvents,
+        ].slice(0, 40),
+      };
+      saveTenantVault(tenantId, latestVault);
+    }
+  }
+}
+
+export function ensureAllPairedWhatsAppSessionsAtBoot(
+  deps: LeadIntakeRouterDeps
+): void {
+  try {
+    const summary = getTenantIsolationSummary();
+    const tenantIds = new Set<string>([
+      'admin_default',
+      ...(Array.isArray(summary.isolatedVaultDirs) ? summary.isolatedVaultDirs : []),
+    ]);
+    for (const tenantId of tenantIds) {
+      ensureRestoredIfPaired(tenantId, (msg) =>
+        handleIncomingQrMessageForTenant(msg, deps)
+      );
+    }
+  } catch (err) {
+    console.warn('[WhatsApp Boot Restore] Could not restore paired sessions:', err);
+  }
+}
+
 export function registerLeadIntakeAndWhatsAppRoutes(
   app: Express,
   deps: LeadIntakeRouterDeps
@@ -947,6 +1184,19 @@ export function registerLeadIntakeAndWhatsAppRoutes(
 
     appendLeadToTenantWorkspace(tenantId, newLead);
 
+    if (deps.onPublicLeadCaptured) {
+      try {
+        await deps.onPublicLeadCaptured({
+          tenantId,
+          lead: newLead,
+          agencyName,
+          rawBody: body,
+        });
+      } catch {
+        // never fail public submission if notification email has transient issue
+      }
+    }
+
     let whatsappAutoReplyStatus: { sent: boolean; detail: string } | null = null;
     if (vault.configs?.lead_form?.autoReplyWhatsapp && phone) {
       const sendRes = await sendWhatsAppCloudMessage(
@@ -1018,167 +1268,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
   // ============================================================================
 
   const handleIncomingQrMessage = async (msg: IncomingWhatsAppQrMessage) => {
-    const tenantId = msg.tenantId;
-    const textBody = sanitizeText(msg.textBody, 800);
-    const senderName = sanitizeText(msg.senderName, 100) || `WhatsApp ${msg.fromPhone}`;
-    const fromPhone = sanitizeText(msg.fromPhone, 40);
-    if (!fromPhone || !textBody) return;
-
-    const phoneKey = normalizePhoneDigits(fromPhone) || fromPhone;
-    const vault = loadTenantVault(tenantId) as any;
-    const ws = loadTenantWorkspace(tenantId) || {};
-    const properties = Array.isArray(ws.properties) ? ws.properties : [];
-    const humanAgents = Array.isArray(ws.humanAgents) ? ws.humanAgents : [];
-    const agencyName =
-      vault.configs?.lead_form?.agencyName || 'Atelier Estate';
-    const waCfg = vault.configs?.whatsapp_clean || {};
-    const conversations: Record<string, ConversationTurn[]> =
-      waCfg.conversations && typeof waCfg.conversations === 'object'
-        ? waCfg.conversations
-        : {};
-    const priorHistory: ConversationTurn[] = Array.isArray(conversations[phoneKey])
-      ? conversations[phoneKey]
-      : [];
-
-    const aiConvo = await generateWhatsAppConversationReply({
-      tenantId,
-      senderName,
-      fromPhone,
-      latestMessage: textBody,
-      history: priorHistory,
-      properties,
-      agencyName,
-      assistantPrompt: waCfg.assistantPrompt,
-      deps,
-    });
-
-    // Upsert CRM lead by phone number so multi-turn WhatsApp chats update the same lead cleanly
-    const existingLeads = Array.isArray(ws.leads) ? [...ws.leads] : [];
-    const existingIdx = existingLeads.findIndex(
-      (l: any) => l && normalizePhoneDigits(l.phone || '') === phoneKey && phoneKey.length >= 7
-    );
-
-    if (existingIdx >= 0) {
-      const prev = existingLeads[existingIdx];
-      existingLeads[existingIdx] = {
-        ...prev,
-        name: prev.name && !prev.name.startsWith('WhatsApp ') ? prev.name : senderName,
-        budget: aiConvo.extractedBudget || prev.budget || 'Discussing on WhatsApp',
-        timeline: aiConvo.extractedTimeline || prev.timeline || 'Immediate',
-        propertyInterest:
-          aiConvo.extractedInterest ||
-          aiConvo.matchedProperties[0]?.title ||
-          prev.propertyInterest,
-        qualificationScore: Math.max(Number(prev.qualificationScore || 0), aiConvo.score),
-        lastContacted: 'Messaged on WhatsApp just now',
-        notes: `${aiConvo.summary} (Latest: "${textBody.slice(0, 120)}")`,
-        matchedProperties: aiConvo.matchedProperties,
-        suggestedReply: aiConvo.replyText,
-      };
-      saveTenantWorkspace(tenantId, { ...ws, leads: existingLeads });
-    } else {
-      const newLead = {
-        id: `wa_qr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-        name: senderName,
-        email: 'Not provided',
-        phone: fromPhone,
-        source: 'WhatsApp',
-        budget: aiConvo.extractedBudget || 'Discussing on WhatsApp',
-        timeline: aiConvo.extractedTimeline || 'Immediate',
-        propertyInterest:
-          aiConvo.extractedInterest ||
-          aiConvo.matchedProperties[0]?.title ||
-          textBody.slice(0, 80),
-        qualificationScore: aiConvo.score,
-        status: 'AI Qualified',
-        assignedEmployeeId: 'marcus',
-        assignedHumanAgentId: humanAgents[0]?.id || undefined,
-        lastContacted: 'Messaged on WhatsApp just now',
-        notes: `${aiConvo.summary} (WhatsApp: "${textBody.slice(0, 120)}")`,
-        matchedProperties: aiConvo.matchedProperties,
-        suggestedReply: aiConvo.replyText,
-        createdAt: new Date().toISOString(),
-      };
-      appendLeadToTenantWorkspace(tenantId, newLead);
-    }
-
-    const nowIso = new Date().toISOString();
-    const updatedHistory: ConversationTurn[] = [
-      ...priorHistory,
-      { role: 'buyer' as const, text: textBody, timestamp: nowIso },
-    ].slice(-12);
-
-    const prevMsgs = Array.isArray(waCfg.recentMessages) ? waCfg.recentMessages : [];
-    const updatedMsgs = [
-      {
-        id: msg.messageId || `wa_in_${Date.now()}`,
-        direction: 'inbound',
-        phone: fromPhone,
-        name: senderName,
-        body: textBody,
-        timestamp: nowIso,
-      },
-      ...prevMsgs,
-    ].slice(0, 20);
-
-    vault.configs = vault.configs || {};
-    vault.configs.whatsapp_clean = {
-      ...waCfg,
-      recentMessages: updatedMsgs,
-      conversations: {
-        ...conversations,
-        [phoneKey]: updatedHistory,
-      },
-      updatedAt: nowIso,
-    };
-    saveTenantVault(tenantId, vault);
-
-    if (waCfg.autoReplyEnabled) {
-      const replyRes = await sendWhatsAppQrMessage(
-        tenantId,
-        fromPhone,
-        aiConvo.replyText,
-        msg.replyJid
-      );
-      if (replyRes.ok) {
-        const latestVault = loadTenantVault(tenantId) as any;
-        const latestWaCfg = latestVault.configs?.whatsapp_clean || {};
-        const latestMsgs = Array.isArray(latestWaCfg.recentMessages)
-          ? latestWaCfg.recentMessages
-          : [];
-        const latestConvos =
-          latestWaCfg.conversations && typeof latestWaCfg.conversations === 'object'
-            ? latestWaCfg.conversations
-            : {};
-        const replyIso = new Date().toISOString();
-        const historyWithReply: ConversationTurn[] = [
-          ...(Array.isArray(latestConvos[phoneKey]) ? latestConvos[phoneKey] : updatedHistory),
-          { role: 'agent' as const, text: aiConvo.replyText, timestamp: replyIso },
-        ].slice(-12);
-
-        latestVault.configs = latestVault.configs || {};
-        latestVault.configs.whatsapp_clean = {
-          ...latestWaCfg,
-          recentMessages: [
-            {
-              id: replyRes.messageId || `wa_auto_${Date.now()}`,
-              direction: 'outbound',
-              phone: replyRes.to,
-              name: senderName,
-              body: aiConvo.replyText,
-              timestamp: replyIso,
-            },
-            ...latestMsgs,
-          ].slice(0, 20),
-          conversations: {
-            ...latestConvos,
-            [phoneKey]: historyWithReply,
-          },
-          updatedAt: replyIso,
-        };
-        saveTenantVault(tenantId, latestVault);
-      }
-    }
+    await handleIncomingQrMessageForTenant(msg, deps);
   };
 
   app.get('/api/whatsapp/status', (req: Request, res: Response) => {
@@ -1885,20 +1975,78 @@ export function registerLeadIntakeAndWhatsAppRoutes(
     const hasSecret = Boolean(
       getTenantSecretPlain(tenant.tenantId, 'UNIVERSAL_EMAIL_PASSWORD')
     );
-    const connected = Boolean(cfg.connected && cfg.email && hasSecret);
+    const imapConnected = Boolean(cfg.connected && cfg.email && hasSecret);
+    const nangoConn = !imapConnected
+      ? getTenantNangoEmailConnection(tenant.tenantId)
+      : null;
+    const connected = Boolean(imapConnected || nangoConn);
+
+    const emailSettings = vault.configs?.universal_email_settings || {};
+    const autopilotCfg = vault.configs?.autopilot || {};
+    const autoReplyEnabled =
+      typeof emailSettings.autoReplyEnabled === 'boolean'
+        ? emailSettings.autoReplyEnabled
+        : autopilotCfg.autoReplyEmail !== false;
 
     res.json({
       ok: true,
       connected,
-      email: connected ? String(cfg.email) : '',
-      preset: String(cfg.preset || 'gmail'),
+      viaNango: Boolean(!imapConnected && nangoConn),
+      email: imapConnected
+        ? String(cfg.email)
+        : nangoConn
+        ? String(nangoConn.email || nangoConn.accountHandle)
+        : '',
+      preset: imapConnected
+        ? String(cfg.preset || 'gmail')
+        : nangoConn?.providerConfigKey?.toLowerCase().includes('outlook')
+        ? 'outlook'
+        : 'gmail',
       imapHost: String(cfg.imapHost || ''),
       imapPort: Number(cfg.imapPort || 993),
       smtpHost: String(cfg.smtpHost || ''),
       smtpPort: Number(cfg.smtpPort || 465),
       messagesTotal:
         typeof cfg.messagesTotal === 'number' ? cfg.messagesTotal : null,
-      connectedAt: cfg.connectedAt || null,
+      connectedAt: imapConnected
+        ? cfg.connectedAt || null
+        : nangoConn?.connectedAt || null,
+      autoReplyEnabled,
+      assistantPrompt: String(emailSettings.assistantPrompt || ''),
+    });
+  });
+
+  app.post('/api/universal-email/settings', (req: Request, res: Response) => {
+    const tenant = resolveRequestTenant(req);
+    const vault = loadTenantVault(tenant.tenantId) as any;
+    vault.configs = vault.configs || {};
+    const prev = vault.configs.universal_email_settings || {};
+    const nextAutoReply =
+      typeof req.body?.autoReplyEnabled === 'boolean'
+        ? req.body.autoReplyEnabled
+        : Boolean(prev.autoReplyEnabled);
+    const nextPrompt =
+      typeof req.body?.assistantPrompt === 'string'
+        ? sanitizeText(req.body.assistantPrompt, 800)
+        : String(prev.assistantPrompt || '');
+
+    vault.configs.universal_email_settings = {
+      ...prev,
+      autoReplyEnabled: nextAutoReply,
+      assistantPrompt: nextPrompt,
+      updatedAt: new Date().toISOString(),
+    };
+    vault.configs.autopilot = {
+      ...(vault.configs.autopilot || {}),
+      autoReplyEmail: nextAutoReply,
+      updatedAt: new Date().toISOString(),
+    };
+    saveTenantVault(tenant.tenantId, vault);
+
+    res.json({
+      ok: true,
+      autoReplyEnabled: nextAutoReply,
+      assistantPrompt: nextPrompt,
     });
   });
 
@@ -1955,16 +2103,45 @@ export function registerLeadIntakeAndWhatsAppRoutes(
   app.get('/api/universal-email/inbox', async (req: Request, res: Response) => {
     try {
       const tenant = resolveRequestTenant(req);
+      const query = sanitizeText(req.query?.q, 120);
+      const pageToken = sanitizeText(req.query?.pageToken, 200);
+      const limit = Math.min(Math.max(Number(req.query?.limit) || 25, 1), 50);
+      const skipListCache = String(req.query?.refresh || '') === '1';
       const config = loadTenantUniversalEmailConfig(tenant.tenantId);
+
       if (!config) {
+        const nangoConn = getTenantNangoEmailConnection(tenant.tenantId);
+        if (nangoConn) {
+          const nangoInbox = await fetchInboxViaNangoProxy(tenant.tenantId, {
+            query,
+            limit,
+            pageToken: pageToken || undefined,
+            skipListCache,
+          });
+          if (!nangoInbox.ok) {
+            return res.status(nangoInbox.rateLimited ? 429 : 502).json({
+              ok: false,
+              rateLimited: Boolean(nangoInbox.rateLimited),
+              retryAfterSec: nangoInbox.retryAfterSec,
+              error: nangoInbox.error || 'Could not read inbox via Nango.',
+            });
+          }
+          return res.json({
+            ok: true,
+            messages: nangoInbox.messages || [],
+            messagesTotal: nangoInbox.messagesTotal ?? null,
+            nextPageToken: nangoInbox.nextPageToken,
+            cached: Boolean(nangoInbox.cached),
+            rateLimited: Boolean(nangoInbox.rateLimited),
+            retryAfterSec: nangoInbox.retryAfterSec,
+          });
+        }
         return res.status(400).json({
           ok: false,
           error: 'No email mailbox is connected for this workspace.',
         });
       }
 
-      const query = sanitizeText(req.query?.q, 120);
-      const limit = Math.min(Math.max(Number(req.query?.limit) || 12, 1), 20);
       const inbox = await fetchUniversalInboxMessages(config, { query, limit });
 
       const vault = loadTenantVault(tenant.tenantId) as any;
@@ -1989,18 +2166,41 @@ export function registerLeadIntakeAndWhatsAppRoutes(
   app.post('/api/universal-email/send', async (req: Request, res: Response) => {
     try {
       const tenant = resolveRequestTenant(req);
+      const to = sanitizeText(req.body?.to, 200);
+      const subject = sanitizeText(req.body?.subject, 300);
+      const body = String(req.body?.body || '').trim();
+      const inReplyTo = sanitizeText(req.body?.inReplyTo, 240);
+      const threadId = sanitizeText(req.body?.threadId, 120);
+
       const config = loadTenantUniversalEmailConfig(tenant.tenantId);
       if (!config) {
+        const nangoConn = getTenantNangoEmailConnection(tenant.tenantId);
+        if (nangoConn) {
+          const sentNango = await sendEmailViaNangoProxy(tenant.tenantId, {
+            to,
+            subject,
+            body,
+            inReplyTo: inReplyTo || undefined,
+            threadId: threadId || undefined,
+          });
+          if (!sentNango.ok) {
+            return res.status(502).json({
+              ok: false,
+              error: sentNango.error || 'Could not send email via Nango.',
+            });
+          }
+          return res.json({
+            ok: true,
+            id: sentNango.id,
+            to,
+            subject,
+          });
+        }
         return res.status(400).json({
           ok: false,
           error: 'Connect your email mailbox first before sending.',
         });
       }
-
-      const to = sanitizeText(req.body?.to, 200);
-      const subject = sanitizeText(req.body?.subject, 300);
-      const body = String(req.body?.body || '').trim();
-      const inReplyTo = sanitizeText(req.body?.inReplyTo, 240);
 
       const sent = await sendUniversalEmailMessage(config, {
         to,
@@ -2023,7 +2223,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
     }
   });
 
-  app.post('/api/universal-email/disconnect', (req: Request, res: Response) => {
+  app.post('/api/universal-email/disconnect', async (req: Request, res: Response) => {
     const tenant = resolveRequestTenant(req);
     setTenantSecretPlain(tenant.tenantId, 'UNIVERSAL_EMAIL_PASSWORD', '');
     const vault = loadTenantVault(tenant.tenantId) as any;
@@ -2035,6 +2235,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       disconnectedAt: new Date().toISOString(),
     };
     saveTenantVault(tenant.tenantId, vault);
+    await disconnectTenantNangoByProvider(tenant.tenantId, 'google-mail').catch(() => {});
 
     res.json({ ok: true, connected: false });
   });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Mail,
   RefreshCw,
@@ -15,9 +15,10 @@ import {
   Inbox,
   Eye,
   EyeOff,
-  ExternalLink,
   KeyRound,
+  Link2,
 } from 'lucide-react';
+import { launchNangoConnectFlow } from '../services/nangoClient';
 import { ClientLead, PropertyListing } from '../types/brokerage';
 import { LlmProviderSettings } from './GuidedOnboardingModal';
 import {
@@ -122,8 +123,8 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
   prefillDraft,
   onClearPrefillDraft,
 }) => {
-  const [connectMethod, setConnectMethod] = useState<'universal' | 'google'>(
-    'universal'
+  const [connectMethod, setConnectMethod] = useState<'google' | 'universal'>(
+    'google'
   );
 
   // Universal Email (IMAP + SMTP) state
@@ -142,13 +143,17 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
 
   // Google OAuth state
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [connectingNangoEmail, setConnectingNangoEmail] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
 
   // Live inbox state (shared across Universal IMAP & Google OAuth)
   const [messages, setMessages] = useState<UnifiedInboxItem[]>([]);
+  const messagesCountRef = useRef(0);
+  const [nextPageToken, setNextPageToken] = useState<string | null>(null);
   const [loadingInbox, setLoadingInbox] = useState(false);
+  const [loadingMoreInbox, setLoadingMoreInbox] = useState(false);
   const [inboxError, setInboxError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -171,6 +176,11 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
   } | null>(null);
   const [draftingAi, setDraftingAi] = useState(false);
   const [aiModelLabel, setAiModelLabel] = useState<string | null>(null);
+
+  // Email 24/7 Auto-Reply state
+  const [emailAutoReply, setEmailAutoReply] = useState(true);
+  const [emailAssistantPrompt, setEmailAssistantPrompt] = useState('');
+  const [savingEmailSettings, setSavingEmailSettings] = useState(false);
 
   // Explicit Confirmation Modal state (required before sending any email)
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -220,6 +230,12 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             typeof data.messagesTotal === 'number' ? data.messagesTotal : null,
         };
         setUniversalStatus(next);
+        if (typeof data.autoReplyEnabled === 'boolean') {
+          setEmailAutoReply(data.autoReplyEnabled);
+        }
+        if (typeof data.assistantPrompt === 'string') {
+          setEmailAssistantPrompt(data.assistantPrompt);
+        }
         onUniversalStatusChange?.(next.connected);
       }
     } catch {
@@ -231,6 +247,13 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
 
   useEffect(() => {
     void fetchUniversalStatus();
+    const handleNangoUpdate = () => {
+      void fetchUniversalStatus();
+    };
+    window.addEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    return () => {
+      window.removeEventListener('atelier:nango-connections-updated', handleNangoUpdate);
+    };
   }, [fetchUniversalStatus]);
 
   // Apply prefilled draft when navigating from Website Lead Form match result
@@ -248,17 +271,20 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
   }, [prefillDraft, onClearPrefillDraft]);
 
   const loadInbox = useCallback(
-    async (customQuery?: string) => {
+    async (customQuery?: string, options?: { silent?: boolean; forceRefresh?: boolean }) => {
       if (!activeMode) return;
-      setLoadingInbox(true);
-      setInboxError(null);
+      const isSilent = Boolean(options?.silent);
+      if (!isSilent) {
+        setLoadingInbox(true);
+        setInboxError(null);
+      }
       try {
         const q = (customQuery ?? searchQuery).trim();
         if (activeMode === 'universal') {
-          const url = q
-            ? `/api/universal-email/inbox?limit=12&q=${encodeURIComponent(q)}`
-            : '/api/universal-email/inbox?limit=12';
-          const res = await fetch(url, {
+          const params = new URLSearchParams({ limit: '35' });
+          if (q) params.set('q', q);
+          if (options?.forceRefresh) params.set('refresh', '1');
+          const res = await fetch(`/api/universal-email/inbox?${params.toString()}`, {
             credentials: 'include',
             headers: getTenantSessionHeaders(),
           });
@@ -266,7 +292,17 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
           if (!res.ok || !data.ok) {
             throw new Error(data.error || 'Could not load inbox messages.');
           }
-          setMessages(Array.isArray(data.messages) ? data.messages : []);
+          const list = Array.isArray(data.messages) ? data.messages : [];
+          messagesCountRef.current = list.length;
+          setMessages(list);
+          setNextPageToken(data.nextPageToken ? String(data.nextPageToken) : null);
+          if (data.rateLimited && data.retryAfterSec) {
+            setInboxError(
+              `Showing cached emails while Gmail rate limit resets (${data.retryAfterSec}s).`
+            );
+          } else {
+            setInboxError(null);
+          }
           if (typeof data.messagesTotal === 'number') {
             setUniversalStatus((prev) =>
               prev ? { ...prev, messagesTotal: data.messagesTotal } : prev
@@ -275,29 +311,109 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
         } else if (googleToken) {
           const items = await fetchLiveGmailMessages(
             googleToken,
-            12,
+            35,
             q || 'in:inbox'
           );
+          messagesCountRef.current = items.length;
           setMessages(items);
+          setNextPageToken(null);
+          setInboxError(null);
         }
       } catch (err: any) {
-        setInboxError(
-          err?.message || 'Could not load inbox messages. Try refreshing.'
-        );
+        if (!isSilent || messagesCountRef.current === 0) {
+          setInboxError(
+            err?.message || 'Could not load inbox messages. Try refreshing.'
+          );
+        }
       } finally {
-        setLoadingInbox(false);
+        if (!isSilent) {
+          setLoadingInbox(false);
+        }
       }
     },
     [activeMode, googleToken, searchQuery]
   );
 
+  const loadMoreInbox = useCallback(async () => {
+    if (activeMode !== 'universal' || !nextPageToken || loadingMoreInbox) return;
+    setLoadingMoreInbox(true);
+    try {
+      const q = searchQuery.trim();
+      const params = new URLSearchParams({
+        limit: '35',
+        pageToken: nextPageToken,
+      });
+      if (q) params.set('q', q);
+      const res = await fetch(`/api/universal-email/inbox?${params.toString()}`, {
+        credentials: 'include',
+        headers: getTenantSessionHeaders(),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && Array.isArray(data.messages)) {
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id));
+          const extra = data.messages.filter((m: UnifiedInboxItem) => !existingIds.has(m.id));
+          return [...prev, ...extra];
+        });
+        setNextPageToken(data.nextPageToken ? String(data.nextPageToken) : null);
+      }
+    } catch {
+      // ignore transient pagination error
+    } finally {
+      setLoadingMoreInbox(false);
+    }
+  }, [activeMode, nextPageToken, loadingMoreInbox, searchQuery]);
+
   useEffect(() => {
     if (activeMode) {
       void loadInbox('');
+      const handleAutopilotSync = () => {
+        void loadInbox(undefined, { silent: true });
+      };
+      const timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        void loadInbox(undefined, { silent: true });
+      }, 20000);
+      window.addEventListener('atelier:autopilot-synced', handleAutopilotSync);
+      return () => {
+        clearInterval(timer);
+        window.removeEventListener('atelier:autopilot-synced', handleAutopilotSync);
+      };
     } else {
       setMessages([]);
+      setNextPageToken(null);
     }
   }, [activeMode, loadInbox]);
+
+  const saveEmailAutomationSettings = async (
+    nextAutoReply: boolean,
+    nextPrompt?: string
+  ) => {
+    setSavingEmailSettings(true);
+    try {
+      const res = await fetch('/api/universal-email/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          autoReplyEnabled: nextAutoReply,
+          assistantPrompt:
+            typeof nextPrompt === 'string' ? nextPrompt : emailAssistantPrompt,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setEmailAutoReply(Boolean(data.autoReplyEnabled));
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setSavingEmailSettings(false);
+    }
+  };
 
   const handleConnectUniversalEmail = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -393,6 +509,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
       } else if (activeMode === 'google') {
         await onDisconnectGoogle();
       }
+      window.dispatchEvent(new CustomEvent('atelier:nango-connections-updated'));
       setMessages([]);
     } finally {
       setDisconnecting(false);
@@ -582,6 +699,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             subject: subject.trim(),
             body: body.trim(),
             inReplyTo: replyMessageId,
+            threadId: replyThreadId,
           }),
         });
         const data = await res.json();
@@ -633,13 +751,13 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
   return (
     <div className="space-y-6">
       {/* Connection Card */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+      <div className="bg-white border border-zinc-200/80 rounded-xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-zinc-950">
               Connect Email &amp; Gmail
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-zinc-500">
               Connect any Gmail, Outlook, Zoho, iCloud, or brokerage email
               immediately—read buyer inquiries, import CRM leads, and send AI
               replies.
@@ -653,7 +771,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>{activeEmail}</span>
                 </div>
-                <div className="text-[11px] text-slate-500 tabular-nums">
+                <div className="text-[11px] text-zinc-500 tabular-nums">
                   {activeMode === 'universal'
                     ? 'IMAP & SMTP'
                     : 'Google Sign-In'}
@@ -666,43 +784,43 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                 type="button"
                 disabled={disconnecting}
                 onClick={handleDisconnect}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:text-rose-700 hover:border-rose-200 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:text-rose-700 hover:border-rose-200 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 {disconnecting ? 'Disconnecting...' : 'Disconnect'}
               </button>
             </div>
           ) : loadingUniversalStatus ? (
-            <span className="text-xs text-slate-500">Checking mailbox...</span>
+            <span className="text-xs text-zinc-500">Checking mailbox...</span>
           ) : (
-            <div className="inline-flex rounded-xl bg-slate-100 p-1 self-start sm:self-auto">
-              <button
-                type="button"
-                onClick={() => {
-                  setConnectMethod('universal');
-                  setAuthError(null);
-                }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  connectMethod === 'universal'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Any Email / App Password
-              </button>
+            <div className="inline-flex rounded-lg bg-zinc-100 p-1 self-start sm:self-auto">
               <button
                 type="button"
                 onClick={() => {
                   setConnectMethod('google');
                   setAuthError(null);
                 }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   connectMethod === 'google'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
                 }`}
               >
-                Sign in with Google
+                1-Click Gmail (Nango)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConnectMethod('universal');
+                  setAuthError(null);
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  connectMethod === 'universal'
+                    ? 'bg-white text-zinc-950 border border-zinc-200/70'
+                    : 'text-zinc-600 hover:text-zinc-950'
+                }`}
+              >
+                Email Password / IMAP
               </button>
             </div>
           )}
@@ -710,7 +828,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
 
         {/* Disconnected Setup Body */}
         {!activeMode && !loadingUniversalStatus && (
-          <div className="border-t border-slate-100 pt-5">
+          <div className="border-t border-zinc-100 pt-5">
             {connectMethod === 'universal' ? (
               <form
                 onSubmit={handleConnectUniversalEmail}
@@ -726,10 +844,10 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                         setPreset(item.id);
                         setAuthError(null);
                       }}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                         preset === item.id
-                          ? 'border-slate-900 bg-slate-900 text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'border-zinc-950 bg-zinc-950 text-white'
+                          : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
                       }`}
                     >
                       {item.label}
@@ -853,40 +971,23 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                   </div>
                 )}
 
-                {/* Contextual Help + Submit Row */}
+                {/* Help + Submit Row */}
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
-                  {preset === 'gmail' ? (
-                    <p className="text-xs text-slate-500 leading-relaxed">
-                      Works for <strong>any Gmail account</strong> immediately.
-                      Turn on Google 2-Step Verification, then generate a
-                      16-digit password at{' '}
-                      <a
-                        href="https://myaccount.google.com/apppasswords"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 font-medium text-slate-800 underline hover:text-slate-950"
-                      >
-                        Google App Passwords
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                      .
-                    </p>
-                  ) : (
-                    <p className="text-xs text-slate-500">
-                      Credentials are verified live and encrypted per workspace
-                      on the server.
-                    </p>
-                  )}
+                  <p className="text-xs text-slate-500">
+                    {preset === 'gmail'
+                      ? 'Use your Gmail address and a 16-digit Gmail App Password to connect your mailbox.'
+                      : 'Credentials are verified live and encrypted per workspace.'}
+                  </p>
 
                   <button
                     type="submit"
                     disabled={connectingUniversal}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {connectingUniversal ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Verifying IMAP &amp; SMTP...
+                        Verifying Mailbox...
                       </>
                     ) : (
                       <>
@@ -899,63 +1000,137 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
               </form>
             ) : (
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                <p className="text-xs text-slate-500 max-w-xl leading-relaxed">
-                  Connect with 1-click Google Sign-In. If your Google account is
-                  not yet on the approved tester list for this workspace, use
-                  the <strong>Any Email / App Password</strong> tab to connect
-                  any Gmail immediately.
+                <p className="text-xs text-zinc-500 max-w-xl leading-relaxed">
+                  Sign in once with your Gmail account via Nango to read buyer
+                  inquiries, import CRM leads, and send AI replies.
                 </p>
-                <button
-                  type="button"
-                  disabled={connectingGoogle}
-                  onClick={handleGoogleSignIn}
-                  className="inline-flex items-center justify-center gap-3 rounded-lg border border-[#747775] bg-white px-4 h-10 text-sm font-medium text-[#1f1f1f] hover:bg-slate-50 active:bg-slate-100 disabled:opacity-60 transition-colors shadow-2xs self-start sm:self-auto whitespace-nowrap shrink-0"
-                  style={{ fontFamily: 'Roboto, Inter, system-ui, sans-serif' }}
-                >
-                  {connectingGoogle ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-slate-600" />
-                  ) : (
-                    <svg
-                      className="w-[18px] h-[18px] shrink-0"
-                      viewBox="0 0 48 48"
-                      aria-hidden="true"
-                    >
-                      <path
-                        fill="#EA4335"
-                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                      />
-                    </svg>
-                  )}
-                  <span>
-                    {connectingGoogle ? 'Signing in...' : 'Sign in with Google'}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+                  <button
+                    type="button"
+                    disabled={connectingNangoEmail || connectingGoogle}
+                    onClick={async () => {
+                      setConnectingNangoEmail(true);
+                      setAuthError(null);
+                      setAuthSuccess(null);
+                      try {
+                        const res = await launchNangoConnectFlow({
+                          purpose: 'channel',
+                          providerConfigKey: 'google-mail',
+                        });
+                        setAuthSuccess(
+                          `Connected ${res?.connection?.accountHandle || 'Gmail'} via Nango.`
+                        );
+                        await fetchUniversalStatus();
+                        onUniversalStatusChange?.(true);
+                        window.dispatchEvent(
+                          new CustomEvent('atelier:nango-connections-updated')
+                        );
+                        onLogActivity({
+                          title: 'Gmail Connected via Nango',
+                          detail: `Authorized ${res?.connection?.accountHandle || 'mailbox'} via Nango.`,
+                          category: 'SYSTEM',
+                          channelOrTool: 'Gmail',
+                        });
+                      } catch (err: any) {
+                        setAuthError(
+                          err?.message || 'Gmail connection failed.'
+                        );
+                      } finally {
+                        setConnectingNangoEmail(false);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {connectingNangoEmail ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {connectingNangoEmail
+                        ? 'Connecting Gmail...'
+                        : 'Connect Gmail via Nango'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={connectingGoogle || connectingNangoEmail}
+                    onClick={handleGoogleSignIn}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {connectingGoogle ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {connectingGoogle
+                        ? 'Signing in...'
+                        : 'Google Sign-In'}
+                    </span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
         )}
 
+        {activeMode && (
+          <div className="pt-4 border-t border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2.5 text-xs text-zinc-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={emailAutoReply}
+                disabled={savingEmailSettings}
+                onChange={(e) => {
+                  const v = e.target.checked;
+                  setEmailAutoReply(v);
+                  void saveEmailAutomationSettings(v);
+                }}
+                className="h-4 w-4 rounded border-zinc-300 accent-zinc-950"
+              />
+              <span>
+                <strong className="font-medium text-zinc-900">
+                  24/7 Email Auto-Reply
+                </strong>{' '}
+                — automatically capture buyer emails into CRM &amp; send AI replies
+              </span>
+            </label>
+            <div className="flex items-center gap-2 flex-1 sm:max-w-sm">
+              <input
+                type="text"
+                value={emailAssistantPrompt}
+                onChange={(e) => setEmailAssistantPrompt(e.target.value)}
+                placeholder="Optional reply instructions (e.g. offer tour times)..."
+                className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-2.5 py-1.5 text-xs text-zinc-800 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={savingEmailSettings}
+                onClick={() =>
+                  void saveEmailAutomationSettings(
+                    emailAutoReply,
+                    emailAssistantPrompt
+                  )
+                }
+                className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {savingEmailSettings ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {authError && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 flex items-center gap-2">
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{authError}</span>
           </div>
         )}
 
         {authSuccess && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700 flex items-center gap-2">
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-700 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{authSuccess}</span>
           </div>
@@ -965,13 +1140,13 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
       {/* Main Split: Inbox (Left 7) + Compose / AI Reply (Right 5) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Live Inbox */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div className="lg:col-span-7 bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4">
             <div>
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-zinc-950">
                 Live Inbox
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-zinc-500 mt-0.5">
                 Turn any buyer email into a CRM lead or draft an AI property
                 reply in one click.
               </p>
@@ -980,8 +1155,8 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
               <button
                 type="button"
                 disabled={loadingInbox}
-                onClick={() => void loadInbox()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                onClick={() => void loadInbox(undefined, { forceRefresh: true })}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${loadingInbox ? 'animate-spin' : ''}`}
@@ -995,24 +1170,24 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void loadInbox(searchQuery);
+                void loadInbox(searchQuery, { forceRefresh: true });
               }}
               className="flex items-center gap-2"
             >
               <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Filter inbox (e.g. property, viewing, villa, inquiry)..."
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] pl-8 pr-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none"
                 />
               </div>
               <button
                 type="submit"
                 disabled={loadingInbox}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Search
               </button>
@@ -1066,31 +1241,31 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                 return (
                   <div
                     key={msg.id}
-                    className="rounded-xl border border-slate-200 p-3.5 hover:border-slate-300 transition-colors space-y-2.5"
+                    className="rounded-lg border border-zinc-200/80 p-3.5 hover:border-zinc-300 transition-colors space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-slate-900 truncate">
+                          <span className="text-xs font-semibold text-zinc-950 truncate">
                             {sender.name}
                           </span>
                           {sender.email && sender.email !== sender.name && (
-                            <span className="text-[11px] text-slate-500 truncate">
+                            <span className="text-[11px] text-zinc-500 truncate">
                               {sender.email}
                             </span>
                           )}
                         </div>
-                        <div className="text-xs font-medium text-slate-800 mt-0.5 truncate">
+                        <div className="text-xs font-medium text-zinc-800 mt-0.5 truncate">
                           {msg.subject}
                         </div>
                       </div>
-                      <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                      <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
                         {formatShortDate(msg.date)}
                       </span>
                     </div>
 
                     {msg.snippet && (
-                      <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                      <p className="text-xs text-zinc-600 line-clamp-2 leading-relaxed">
                         {msg.snippet}
                       </p>
                     )}
@@ -1100,7 +1275,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                         type="button"
                         disabled={isImporting}
                         onClick={() => void handleImportEmailAsLead(msg)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
                       >
                         {isImporting ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
@@ -1115,7 +1290,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleReplyToEmailWithAi(msg)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-slate-800 whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
                       >
                         <Reply className="w-3 h-3" />
                         Reply with AI
@@ -1124,6 +1299,22 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                   </div>
                 );
               })}
+
+              {nextPageToken && activeMode === 'universal' && (
+                <div className="pt-1 flex justify-center">
+                  <button
+                    type="button"
+                    disabled={loadingMoreInbox}
+                    onClick={() => void loadMoreInbox()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    {loadingMoreInbox ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : null}
+                    {loadingMoreInbox ? 'Loading more...' : 'Load More Messages'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1131,21 +1322,21 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
         {/* Right: Compose & AI Reply */}
         <form
           onSubmit={handleReviewBeforeSend}
-          className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-6 flex flex-col justify-between gap-4"
+          className="lg:col-span-5 bg-white border border-zinc-200/80 rounded-xl p-6 flex flex-col justify-between gap-4"
         >
           <div className="space-y-4">
-            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-4">
+            <div className="flex items-start justify-between gap-2 border-b border-zinc-100 pb-4">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 className="text-base font-semibold text-zinc-950">
                   Compose &amp; Reply
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-zinc-500 mt-0.5">
                   Draft with AI using your live listings, then confirm before
                   sending.
                 </p>
               </div>
               {aiModelLabel && (
-                <span className="text-[11px] text-slate-500 shrink-0">
+                <span className="text-[11px] text-zinc-500 shrink-0">
                   {aiModelLabel}
                 </span>
               )}
@@ -1153,7 +1344,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
 
             {leadsWithEmail.length > 0 && (
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Quick Fill from CRM Lead (optional)
                 </label>
                 <select
@@ -1174,7 +1365,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                       }`
                     );
                   }}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 focus:bg-white focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-800 focus:bg-white focus:border-zinc-900 focus:outline-none"
                 >
                   <option value="">Select a lead...</option>
                   {leadsWithEmail.map((l) => (
@@ -1187,7 +1378,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             )}
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 To
               </label>
               <input
@@ -1196,12 +1387,12 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                 value={toEmail}
                 onChange={(e) => setToEmail(e.target.value)}
                 placeholder="buyer@example.com"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Subject
               </label>
               <input
@@ -1210,20 +1401,20 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder="Re: Private Viewing & Shortlisted Homes"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none"
               />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-zinc-700">
                   Message
                 </label>
                 <button
                   type="button"
                   disabled={draftingAi}
                   onClick={handleDraftComposeWithAi}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-950 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {draftingAi ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1239,7 +1430,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 placeholder="Write your email, or type a quick note (e.g. 'suggest 2 villas and offer Saturday tour') and click AI Draft..."
-                className="w-full rounded-xl border border-slate-300 bg-white p-3 text-xs text-slate-900 leading-relaxed placeholder:text-slate-400 focus:border-slate-900 focus:outline-none resize-y"
+                className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] p-3 text-xs text-zinc-900 leading-relaxed placeholder:text-zinc-400 focus:bg-white focus:border-zinc-900 focus:outline-none resize-y"
               />
             </div>
           </div>
@@ -1247,7 +1438,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
           <div className="space-y-3">
             {sendNotice && (
               <div
-                className={`rounded-xl px-3 py-2 text-xs flex items-center gap-2 ${
+                className={`rounded-lg px-3 py-2 text-xs flex items-center gap-2 ${
                   sendNotice.type === 'success'
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     : 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -1265,7 +1456,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             <button
               type="submit"
               disabled={!activeMode || sendingEmail}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               {activeMode ? 'Review & Send Email' : 'Connect Email First'}
@@ -1277,16 +1468,16 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
       {/* Explicit Confirmation Modal (Mandatory before sending any email) */}
       {confirmOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="email-confirm-title"
         >
-          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+          <div className="w-full max-w-lg rounded-xl bg-white border border-zinc-200/80 shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80">
               <h3
                 id="email-confirm-title"
-                className="text-base font-semibold text-slate-900"
+                className="font-serif text-lg font-medium text-zinc-950"
               >
                 Confirm Email Delivery
               </h3>
@@ -1294,7 +1485,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                 type="button"
                 disabled={sendingEmail}
                 onClick={() => setConfirmOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="rounded-lg p-1 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 cursor-pointer"
                 aria-label="Close confirmation dialog"
               >
                 <X className="w-4 h-4" />
@@ -1302,51 +1493,51 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             </div>
 
             <div className="px-6 py-5 space-y-4">
-              <p className="text-xs text-slate-600">
+              <p className="text-xs text-zinc-600">
                 Please verify the email details below before sending from your
                 connected mailbox.
               </p>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs">
+              <div className="rounded-xl border border-zinc-200/80 bg-[#FAF9F7] p-4 space-y-2 text-xs">
                 <div className="flex gap-2">
-                  <span className="font-medium text-slate-500 w-16 shrink-0">
+                  <span className="font-medium text-zinc-500 w-16 shrink-0">
                     From:
                   </span>
-                  <span className="text-slate-900 font-medium break-all">
+                  <span className="text-zinc-950 font-medium break-all">
                     {activeEmail}
                   </span>
                 </div>
                 <div className="flex gap-2">
-                  <span className="font-medium text-slate-500 w-16 shrink-0">
+                  <span className="font-medium text-zinc-500 w-16 shrink-0">
                     To:
                   </span>
-                  <span className="text-slate-900 font-medium break-all">
+                  <span className="text-zinc-950 font-medium break-all">
                     {toEmail.trim()}
                   </span>
                 </div>
                 <div className="flex gap-2">
-                  <span className="font-medium text-slate-500 w-16 shrink-0">
+                  <span className="font-medium text-zinc-500 w-16 shrink-0">
                     Subject:
                   </span>
-                  <span className="text-slate-900 break-words">
+                  <span className="text-zinc-950 break-words">
                     {subject.trim()}
                   </span>
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-3.5 max-h-56 overflow-y-auto">
-                <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+              <div className="rounded-xl border border-zinc-200/80 bg-white p-3.5 max-h-56 overflow-y-auto">
+                <p className="text-xs text-zinc-800 whitespace-pre-wrap leading-relaxed">
                   {body.trim()}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-slate-100 bg-slate-50">
+            <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-zinc-200/80 bg-[#FAF9F7]">
               <button
                 type="button"
                 disabled={sendingEmail}
                 onClick={() => setConfirmOpen(false)}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1354,7 +1545,7 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
                 type="button"
                 disabled={sendingEmail}
                 onClick={() => void handleConfirmAndSendEmail()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
               >
                 {sendingEmail ? (
                   <>

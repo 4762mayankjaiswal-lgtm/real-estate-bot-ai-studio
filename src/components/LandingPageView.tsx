@@ -29,6 +29,23 @@ import mercerPenthouseImg from '../assets/images/listing_mercer_penthouse_179463
 import pacificBluffImg from '../assets/images/listing_pacific_bluff_1794639289498.jpg';
 import beaconTownhouseImg from '../assets/images/listing_beacon_townhouse_1794639290786.jpg';
 
+export interface ClientPermissions {
+  assistantAndCalls: boolean;
+  channelsAndIntake: boolean;
+  leadsCrm: boolean;
+  properties: boolean;
+  aiBuyerCalls: boolean;
+  humanAgents: boolean;
+  performance: boolean;
+  canEditLeads: boolean;
+  canEditProperties: boolean;
+  canManageAiEmployees: boolean;
+  canManageHumanAgents: boolean;
+  canManageChannels: boolean;
+  canConfigureAiKey: boolean;
+  canExportData: boolean;
+}
+
 export interface ActiveLicenseSession {
   tenantId?: string;
   role: 'ADMIN' | 'CLIENT';
@@ -38,6 +55,7 @@ export interface ActiveLicenseSession {
   licenseKey: string;
   planTier: string;
   token?: string;
+  permissions?: ClientPermissions;
 }
 
 interface LandingPageViewProps {
@@ -275,248 +293,221 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     (enquirySuccess?.calendlyUrl || calendlyUrl) !== 'https://calendly.com';
 
   return (
-    <div className="min-h-screen bg-[#FAF9F6] text-slate-900 antialiased selection:bg-slate-900 selection:text-white">
-      {/* Sticky Architectural Navigation Header */}
-      <header className="sticky top-0 z-40 bg-[#FAF9F6]/90 backdrop-blur-md border-b border-slate-200/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-serif font-bold text-lg tracking-tight shadow-sm">
+    <div className="min-h-screen bg-[#FAF9F7] text-zinc-900 antialiased selection:bg-zinc-900 selection:text-white">
+      {/* Sticky Architectural Navigation Header — Strict 3-Zone Top Bar */}
+      <header className="sticky top-0 z-40 bg-[#FAF9F7]/90 backdrop-blur-md border-b border-zinc-200/80">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
+          <a href="#" className="flex items-center gap-2.5 shrink-0">
+            <span className="w-8 h-8 rounded-lg bg-zinc-950 text-white flex items-center justify-center font-serif font-semibold text-sm tracking-tight">
               AE
-            </div>
-            <div>
-              <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 block leading-none">
-                {brandName}
-              </span>
-              <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-500 mt-1 block">
-                Brokerage AI Operating System
-              </span>
-            </div>
-          </div>
+            </span>
+            <span className="font-serif text-xl font-semibold tracking-tight text-zinc-950 whitespace-nowrap">
+              {brandName}
+            </span>
+          </a>
 
-          <nav className="hidden lg:flex items-center gap-8 text-sm font-medium text-slate-600">
+          <nav className="hidden lg:flex items-center gap-8 text-[13px] font-medium text-zinc-600">
             <a
               href="#platform-tour"
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-zinc-950 transition-colors whitespace-nowrap shrink-0"
             >
-              Platform & AI Workforce
+              Platform
             </a>
             <a
               href="#owner-workflow"
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-zinc-950 transition-colors whitespace-nowrap shrink-0"
             >
-              Owner-Driven Agent Dispatch
+              Agent Dispatch
             </a>
             <a
               href="#portfolio-bento"
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-zinc-950 transition-colors whitespace-nowrap shrink-0"
             >
-              Architecture & CRM
+              Portfolio &amp; CRM
             </a>
             <a
               href="#send-enquiry"
-              className="hover:text-slate-900 transition-colors"
+              className="hover:text-zinc-950 transition-colors whitespace-nowrap shrink-0"
             >
-              Book Strategy Call
+              Schedule Call
             </a>
           </nav>
 
-          <div className="flex items-center gap-2.5">
-            <button
-              onClick={() => {
-                setLoginError(null);
-                setShowLicenseModal(true);
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 hover:border-slate-900 bg-white text-xs font-semibold text-slate-900 transition shadow-2xs cursor-pointer"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-slate-700" />
-              <span>Client Sign In</span>
-            </button>
-
-            <a
-              href="#send-enquiry"
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition shadow-sm"
-            >
-              <span>Book Onboarding Call</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </a>
-          </div>
+          <button
+            onClick={() => {
+              setLoginError(null);
+              setShowLicenseModal(true);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-zinc-300" />
+            <span>Client Sign In</span>
+          </button>
         </div>
       </header>
 
-      {/* Hero Section — 60/40 Asymmetric Split with Real Architectural Photography & Live White SaaS UI Card */}
-      <section className="relative pt-12 pb-20 lg:pt-20 lg:pb-28 border-b border-slate-200/80 overflow-hidden">
+      {/* Hero Section — 60/40 Asymmetric Editorial Split */}
+      <section className="relative pt-14 pb-20 lg:pt-24 lg:pb-28 border-b border-zinc-200/80 overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-12 items-center">
             {/* Left Column (7 Cols) */}
             <div className="lg:col-span-7 space-y-8">
-              <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-md bg-white border border-slate-200/90 shadow-2xs">
-                <span className="w-2 h-2 rounded-full bg-emerald-600" />
-                <span className="text-xs font-semibold tracking-wide text-slate-700 uppercase">
-                  Built for Real Estate Brokerage Owners · Zero Employee Logins Required
-                </span>
-              </div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
+                Brokerage AI Operating System · Zero Employee Logins
+              </p>
 
-              <h1 className="font-serif text-4xl sm:text-6xl lg:text-[64px] font-semibold tracking-tight text-slate-900 leading-[1.04]">
+              <h1 className="font-serif text-4xl sm:text-5xl lg:text-[62px] font-semibold tracking-tight text-zinc-950 leading-[1.04] text-balance">
                 Convert Inbound Property Inquiries Into{' '}
-                <span className="italic font-normal text-slate-700">
+                <span className="italic font-normal text-zinc-600">
                   Confirmed Showings
                 </span>{' '}
                 in 8 Seconds.
               </h1>
 
-              <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl">
+              <p className="text-base sm:text-[17px] text-zinc-600 leading-relaxed max-w-2xl">
                 78% of luxury real estate commissions go to the first brokerage
                 that responds. Deploy 6 specialized AI Employees that qualify
-                buyers across WhatsApp, Instagram, and your Website 24/7, check
-                your Brokerage Master Schedule for conflicts, and automatically
-                email <strong className="text-slate-900 font-semibold">RFC 5545 Calendar Invites (.ics)</strong>{' '}
-                to your field agents and buyers.
+                buyers across Voice, WhatsApp, Instagram, and Web 24/7, guard
+                your Master Schedule against conflicts, and email{' '}
+                <strong className="text-zinc-900 font-semibold">
+                  RFC 5545 Calendar Invites (.ics)
+                </strong>{' '}
+                directly to your field agents.
               </p>
 
               <div className="flex flex-wrap items-center gap-3.5 pt-1">
                 <a
                   href="#send-enquiry"
-                  className="inline-flex items-center gap-2.5 px-7 py-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition shadow-md"
+                  className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white font-medium text-sm transition-colors whitespace-nowrap"
                 >
-                  <PhoneCall className="w-4 h-4 text-amber-300" />
-                  <span>Schedule Live Demo & Send Enquiry</span>
+                  <PhoneCall className="w-4 h-4 text-zinc-300" />
+                  <span>Book Onboarding Call</span>
+                  <ArrowRight className="w-4 h-4 text-zinc-400" />
                 </a>
 
                 <button
                   onClick={() => setShowLicenseModal(true)}
-                  className="inline-flex items-center gap-2 px-6 py-4 rounded-xl border border-slate-300 hover:border-slate-900 bg-white text-slate-900 font-semibold text-sm transition shadow-2xs cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-3.5 rounded-xl border border-zinc-300 hover:border-zinc-900 bg-white text-zinc-900 font-medium text-sm transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Lock className="w-4 h-4 text-slate-600" />
-                  <span>Unlock Dashboard with License Key</span>
+                  <Lock className="w-4 h-4 text-zinc-500" />
+                  <span>Unlock with License Key</span>
                 </button>
               </div>
 
               {/* Architectural Metric Hairline Grid */}
-              <div className="grid grid-cols-3 gap-6 pt-8 border-t border-slate-200/90 max-w-xl">
+              <div className="grid grid-cols-3 gap-6 pt-8 border-t border-zinc-200/90 max-w-xl">
                 <div>
-                  <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 font-mono">
+                  <div className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-950 font-mono tabular-nums">
                     6.8s
                   </div>
-                  <div className="text-xs font-medium text-slate-500 mt-1">
+                  <div className="text-xs text-zinc-500 mt-1">
                     Avg. Omnichannel Reply
                   </div>
                 </div>
-                <div className="border-l border-slate-200 pl-6">
-                  <div className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 font-mono">
+                <div className="border-l border-zinc-200 pl-6">
+                  <div className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-950 font-mono tabular-nums">
                     3.4×
                   </div>
-                  <div className="text-xs font-medium text-slate-500 mt-1">
+                  <div className="text-xs text-zinc-500 mt-1">
                     More Private Showings
                   </div>
                 </div>
-                <div className="border-l border-slate-200 pl-6">
-                  <div className="text-2xl sm:text-3xl font-bold tracking-tight text-emerald-700 font-mono">
+                <div className="border-l border-zinc-200 pl-6">
+                  <div className="text-2xl sm:text-3xl font-semibold tracking-tight text-emerald-700 font-mono tabular-nums">
                     100%
                   </div>
-                  <div className="text-xs font-medium text-slate-500 mt-1">
+                  <div className="text-xs text-zinc-500 mt-1">
                     Direct .ics Agent Dispatch
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Right Column (5 Cols): Architectural Property Card + Live AI Dispatch Overlay */}
+            {/* Right Column (5 Cols): Architectural Property Showcase + Clean Hairline Execution Trace */}
             <div className="lg:col-span-5">
-              <div className="relative rounded-2xl bg-white border border-slate-200/90 shadow-xl overflow-hidden">
-                {/* Real Luxury Property Listing Header Image */}
-                <div className="relative h-56 overflow-hidden">
+              <div className="rounded-2xl bg-white border border-zinc-200/90 overflow-hidden">
+                <div className="relative aspect-[16/10] overflow-hidden bg-zinc-100">
                   <img
                     src={villaSolarisImg}
                     alt="Villa Solaris — Beverly Hills Architectural Listing"
                     className="w-full h-full object-cover"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/25 to-transparent" />
-                  <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between">
-                    <span className="px-2.5 py-1 rounded-md bg-white/95 backdrop-blur-xs text-slate-900 text-[11px] font-semibold tracking-wide shadow-xs">
-                      ACTIVE INQUIRY · WHATSAPP & WEB
-                    </span>
-                    <span className="px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-mono font-semibold shadow-xs">
-                      SCORE 96/100
-                    </span>
-                  </div>
-                  <div className="absolute bottom-3.5 left-4 right-4 text-white">
-                    <div className="text-xs uppercase tracking-widest text-amber-200 font-medium">
-                      Trousdale Estates · Beverly Hills
+                  <div className="absolute inset-0 bg-gradient-to-t from-zinc-950/85 via-zinc-950/20 to-transparent" />
+                  <div className="absolute bottom-4 left-5 right-5 text-white">
+                    <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-[0.12em] text-zinc-300">
+                      <span>Trousdale Estates · Beverly Hills</span>
+                      <span className="text-emerald-300 tabular-nums">
+                        Intent 96/100
+                      </span>
                     </div>
-                    <div className="flex items-baseline justify-between mt-0.5">
-                      <h3 className="font-serif text-xl font-semibold">
+                    <div className="flex items-baseline justify-between mt-1 gap-3">
+                      <h3 className="font-serif text-xl font-semibold tracking-tight">
                         Villa Solaris Pavilion
                       </h3>
-                      <span className="font-mono text-sm font-bold text-white">
+                      <span className="font-mono text-sm font-medium text-white tabular-nums shrink-0">
                         $6,850,000
                       </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Live SaaS Workflow Steps inside Card */}
-                <div className="p-5 space-y-3.5 bg-white">
-                  <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-100 pb-2.5">
+                {/* Single-Elevation Hairline Execution Trace (No nested cards) */}
+                <div className="px-5 py-4 bg-white">
+                  <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-[0.12em] text-zinc-400 pb-3 border-b border-zinc-100">
                     <span>Autonomous Execution Trace</span>
-                    <span className="text-emerald-700 font-mono">
-                      ● COMPLETED IN 6.4s
+                    <span className="text-emerald-700 font-mono tabular-nums">
+                      Completed · 6.4s
                     </span>
                   </div>
 
-                  {/* Step 1 */}
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-900 flex items-center gap-1.5">
-                        <MessageSquare className="w-3.5 h-3.5 text-slate-700" />
-                        1. Elena (AI Lead Specialist) Qualified Buyer
-                      </span>
-                      <span className="font-mono text-[11px] text-slate-500">
-                        +1.9s
-                      </span>
+                  <div className="divide-y divide-zinc-100">
+                    <div className="py-3 space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-zinc-900">
+                          01 · Elena qualified buyer intent
+                        </span>
+                        <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                          +1.9s
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-600 leading-relaxed">
+                        Jonathan Pierce confirmed $7M cash allocation and
+                        requested a Thursday 2:00 PM private tour.
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      Buyer <strong>Jonathan Pierce</strong> confirmed $7M cash
-                      allocation, relocating within 30 days. Requested private
-                      viewing this Thursday at 2:00 PM.
-                    </p>
-                  </div>
 
-                  {/* Step 2 */}
-                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-900 flex items-center gap-1.5">
-                        <Calendar className="w-3.5 h-3.5 text-emerald-700" />
-                        2. Julian (Calendar Specialist) Verified Schedule
-                      </span>
-                      <span className="font-mono text-[11px] text-emerald-700 font-semibold">
-                        0 CONFLICTS
-                      </span>
+                    <div className="py-3 space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-zinc-900">
+                          02 · Julian verified agent calendar
+                        </span>
+                        <span className="font-mono text-[11px] text-emerald-700 tabular-nums">
+                          0 conflicts
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-600 leading-relaxed">
+                        Master schedule cleared for Senior Partner Victoria
+                        Sterling on Thursday at 2:00 PM.
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      Cross-checked Brokerage Master Schedule for Senior Closing
-                      Agent <strong>Victoria Sterling</strong>. Thursday 2:00 PM
-                      is open.
-                    </p>
-                  </div>
 
-                  {/* Step 3 */}
-                  <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-emerald-950 flex items-center gap-1.5">
-                        <Mail className="w-3.5 h-3.5 text-emerald-700" />
-                        3. Direct .ics Calendar Invite Emailed
-                      </span>
-                      <span className="font-mono text-[11px] text-emerald-800 font-semibold">
-                        RESEND / BREVO
-                      </span>
+                    <div className="pt-3 space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-zinc-900">
+                          03 · Direct .ics invite dispatched
+                        </span>
+                        <span className="font-mono text-[11px] text-zinc-500">
+                          Resend / Brevo
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-600 leading-relaxed">
+                        Sent calendar file &amp; buyer dossier to{' '}
+                        <span className="font-mono text-[11px] text-zinc-900">
+                          victoria@atelierestate.com
+                        </span>{' '}
+                        without requiring agent login.
+                      </p>
                     </div>
-                    <p className="text-xs text-emerald-900/90 leading-relaxed">
-                      Dispatched calendar file + buyer dossier to{' '}
-                      <code className="font-mono text-[11px] bg-white px-1.5 py-0.5 rounded border border-emerald-200">
-                        victoria@atelierestate.com
-                      </code>{' '}
-                      & buyer—no employee dashboard login needed.
-                    </p>
                   </div>
                 </div>
               </div>
@@ -528,45 +519,45 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       {/* Interactive SaaS Platform & AI Bots Showcase */}
       <section
         id="platform-tour"
-        className="py-20 lg:py-28 border-b border-slate-200/80 bg-white"
+        className="py-20 lg:py-28 border-b border-zinc-200/80 bg-white"
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col lg:flex-row lg:items-end justify-between mb-12 gap-6">
             <div>
-              <div className="text-xs font-semibold uppercase tracking-[0.15em] text-slate-500 mb-2">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500 mb-2">
                 Inside the Brokerage Command Center
-              </div>
-              <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-slate-900 tracking-tight">
+              </p>
+              <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-zinc-950 tracking-tight text-balance">
                 Inspect the 4 Pillars of Your AI Workforce
               </h2>
-              <p className="text-sm sm:text-base text-slate-600 mt-2 max-w-2xl">
-                Explore real interface views from the brokerage operating
-                system—designed exclusively for agency owners to oversee leads,
-                AI bots, and human agent showings from one unified workspace.
+              <p className="text-sm sm:text-base text-zinc-600 mt-2 max-w-2xl">
+                Real interface views from the brokerage operating system,
+                designed for agency owners to oversee leads, AI bots, and human
+                agent showings from one unified workspace.
               </p>
             </div>
 
-            {/* Clean Tab Bar */}
-            <div className="inline-flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-slate-100 border border-slate-200/80">
+            {/* Clean Architectural Segmented Bar */}
+            <div className="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-zinc-100 border border-zinc-200/70">
               {[
                 {
                   id: 'workforce',
-                  label: '1. 6 AI Employees',
+                  label: '01 · 6 AI Employees',
                   icon: Bot,
                 },
                 {
                   id: 'agent_dispatch',
-                  label: '2. Human Agent .ics Dispatch',
+                  label: '02 · .ics Dispatch',
                   icon: Calendar,
                 },
                 {
                   id: 'sentiment',
-                  label: '3. AI Lead Sentiment Brief',
+                  label: '03 · Sentiment Brief',
                   icon: Sparkles,
                 },
                 {
                   id: 'funnel',
-                  label: '4. 6-Stage Deal Funnel',
+                  label: '04 · Deal Funnel',
                   icon: Layers,
                 },
               ].map((tab) => {
@@ -576,10 +567,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   <button
                     key={tab.id}
                     onClick={() => setActiveShowcaseTab(tab.id as any)}
-                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                        ? 'bg-white text-zinc-950 shadow-2xs'
+                        : 'text-zinc-600 hover:text-zinc-950'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -591,20 +582,15 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
 
           {/* Crisp Light-Mode SaaS Application Frame */}
-          <div className="rounded-2xl bg-[#FAF9F6] border border-slate-200/90 shadow-lg overflow-hidden">
-            {/* Window Header Bar */}
-            <div className="px-6 py-3.5 bg-white border-b border-slate-200/80 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-300" />
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-300" />
-                <span className="w-2.5 h-2.5 rounded-full bg-slate-300" />
-                <span className="ml-3 px-3 py-1 rounded-md bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-600">
-                  workspace.atelierestate.ai/{activeShowcaseTab}
-                </span>
+          <div className="rounded-2xl bg-[#FAF9F7] border border-zinc-200/90 overflow-hidden">
+            {/* Architectural Frame Header */}
+            <div className="px-6 py-3.5 bg-white border-b border-zinc-200/80 flex items-center justify-between gap-4">
+              <div className="text-[11px] font-mono text-zinc-500">
+                workspace.atelierestate.ai / {activeShowcaseTab}
               </div>
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>Owner Command View · Protected by License Gate</span>
+              <div className="flex items-center gap-2 text-xs text-zinc-500">
+                <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                <span>Owner Command View · License Protected</span>
               </div>
             </div>
 
@@ -613,10 +599,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               <div className="p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                 <div className="lg:col-span-7 space-y-5">
                   <div>
-                    <span className="text-xs font-mono uppercase tracking-wider text-emerald-700 font-semibold">
+                    <span className="text-[11px] font-mono uppercase tracking-[0.15em] text-zinc-500">
                       Autonomous Multi-Agent Architecture
                     </span>
-                    <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-slate-900 mt-1">
+                    <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-zinc-950 mt-1 text-balance">
                       6 Specialized Real Estate AI Employees Working in Sync
                     </h3>
                   </div>
@@ -656,20 +642,20 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                     ].map((bot) => (
                       <div
                         key={bot.name}
-                        className="p-4 rounded-xl bg-white border border-slate-200/80 shadow-2xs space-y-1.5"
+                        className="p-4 rounded-xl bg-white border border-zinc-200/80 space-y-1.5"
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-900 text-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-zinc-950 text-sm">
                             {bot.name}
                           </span>
-                          <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <span className="text-[11px] font-mono text-emerald-700 shrink-0">
                             Active
                           </span>
                         </div>
-                        <div className="text-[11px] font-medium text-slate-500">
+                        <div className="text-[11px] font-medium text-zinc-500">
                           {bot.role}
                         </div>
-                        <p className="text-xs text-slate-600 leading-relaxed">
+                        <p className="text-xs text-zinc-600 leading-relaxed">
                           {bot.desc}
                         </p>
                       </div>
@@ -678,60 +664,57 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 </div>
 
                 {/* Right Side: Live Omnichannel Conversation & Handoff Preview */}
-                <div className="lg:col-span-5 rounded-xl bg-white border border-slate-200/90 shadow-sm overflow-hidden">
-                  <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+                <div className="lg:col-span-5 rounded-xl bg-white border border-zinc-200/90 overflow-hidden">
+                  <div className="px-5 py-3.5 bg-zinc-950 text-white flex items-center justify-between">
                     <div>
                       <div className="text-xs font-semibold">
                         Omnichannel AI Inbox · Live Qualification
                       </div>
-                      <div className="text-[11px] text-slate-300">
-                        Channel: WhatsApp Business API · Lead: Camilla Laurent
+                      <div className="text-[11px] text-zinc-400">
+                        WhatsApp Business · Camilla Laurent
                       </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono">
-                      AUTO-PILOT ON
+                    <span className="text-[11px] font-mono text-emerald-400">
+                      Auto-Pilot On
                     </span>
                   </div>
 
-                  <div className="p-5 space-y-3.5 text-xs bg-slate-50/60">
-                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-slate-700 shadow-2xs">
-                      <div className="text-[10px] font-semibold text-slate-400 uppercase mb-1">
-                        Camilla Laurent (Buyer) · 10:14 AM
+                  <div className="p-5 space-y-3.5 text-xs bg-[#FAF9F7]">
+                    <div className="p-3.5 rounded-xl bg-white border border-zinc-200/80 text-zinc-700">
+                      <div className="text-[10px] font-medium text-zinc-400 uppercase tracking-wider mb-1">
+                        Camilla Laurent · 10:14 AM
                       </div>
-                      "Hi, I saw The Mercer Penthouse ($8.9M) on Instagram. Is it
-                      still available? We are cash buyers in NYC this week and
-                      would love a private tour."
+                      &ldquo;Hi, I saw The Mercer Penthouse ($8.9M) on
+                      Instagram. Is it still available? We are cash buyers in
+                      NYC this week and would love a private tour.&rdquo;
                     </div>
 
-                    <div className="p-3.5 rounded-xl bg-slate-900 text-white shadow-xs">
-                      <div className="flex items-center justify-between text-[10px] text-amber-300 font-mono uppercase mb-1">
-                        <span>Elena · AI Lead Specialist</span>
+                    <div className="p-3.5 rounded-xl bg-zinc-950 text-white">
+                      <div className="flex items-center justify-between text-[10px] text-zinc-400 font-mono uppercase mb-1">
+                        <span>Elena · AI Specialist</span>
                         <span>Replied in 5.2s</span>
                       </div>
-                      "Good morning Camilla! Yes, The Mercer Penthouse in SoHo is
-                      available. I have sent the private floorplan brochure to
+                      &ldquo;Good morning Camilla! Yes, The Mercer Penthouse in
+                      SoHo is available. I have sent the floorplan brochure to
                       your email. Senior Partner Victoria Sterling has Friday at
-                      11:00 AM or 3:00 PM open—would either work for your
-                      viewing?"
+                      11:00 AM or 3:00 PM open—would either work?&rdquo;
                     </div>
 
-                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-slate-700 shadow-2xs">
-                      <div className="text-[10px] font-semibold text-slate-400 uppercase mb-1">
-                        Camilla Laurent (Buyer) · 10:15 AM
+                    <div className="p-3.5 rounded-xl bg-white border border-zinc-200/80 text-zinc-700">
+                      <div className="text-[10px] font-medium text-zinc-400 uppercase tracking-wider mb-1">
+                        Camilla Laurent · 10:15 AM
                       </div>
-                      "Friday at 11:00 AM is perfect. My email is
-                      camilla@laurentcapital.com."
+                      &ldquo;Friday at 11:00 AM is perfect. My email is
+                      camilla@laurentcapital.com.&rdquo;
                     </div>
 
-                    <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>
-                          <strong>Julian (AI):</strong> Booked Friday 11:00 AM &
-                          emailed <code className="font-mono">.ics</code> invite
-                          to Agent Victoria Sterling.
-                        </span>
-                      </div>
+                    <div className="pt-2 border-t border-zinc-200/70 text-emerald-800 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span>
+                        <strong>Julian (AI):</strong> Booked Friday 11:00 AM &amp;
+                        emailed <code className="font-mono">.ics</code> invite
+                        to Victoria Sterling.
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -742,126 +725,126 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             {activeShowcaseTab === 'agent_dispatch' && (
               <div className="p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
                 <div className="lg:col-span-5 space-y-4">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.15em] text-emerald-700">
                     Zero Employee Logins Needed
                   </div>
-                  <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-slate-900">
-                    Built for the Brokerage Owner—Your Field Agents Never Need
-                    to Log Into the Dashboard
+                  <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-zinc-950 text-balance">
+                    Built for the Brokerage Owner—Agents Never Need Dashboard
+                    Logins
                   </h3>
-                  <p className="text-sm text-slate-600 leading-relaxed">
-                    You don’t need to chase your human real estate agents to
-                    connect personal OAuth accounts. Simply enter each field
-                    agent’s <strong>Name, Email, and Phone</strong> in your
-                    Human Agents roster:
+                  <p className="text-sm text-zinc-600 leading-relaxed">
+                    Never chase field agents to connect personal OAuth
+                    accounts. Enter each agent&apos;s{' '}
+                    <strong className="text-zinc-900">
+                      Name, Email, and Phone
+                    </strong>{' '}
+                    once in your Human Agents roster:
                   </p>
-                  <ul className="space-y-2.5 text-xs text-slate-700">
+                  <ul className="space-y-2.5 text-xs text-zinc-700">
                     <li className="flex items-start gap-2.5">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <Check className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                       <span>
-                        <strong>Master Schedule Conflict Guard:</strong> Prevents
-                        two buyers from ever booking the same human agent at the
-                        same hour.
+                        <strong>Master Schedule Conflict Guard:</strong>{' '}
+                        Prevents two buyers from ever booking the same human
+                        agent at the same hour.
                       </span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <Check className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                       <span>
                         <strong>Direct RFC 5545 (.ics) Calendar Invites:</strong>{' '}
-                        Automatically emails a standard calendar invite via your
-                        connected Resend, Brevo, or SMTP account directly to the
-                        assigned human agent and the buyer.
+                        Emails standard calendar invites via Resend, Brevo, or
+                        SMTP directly to agent and buyer.
                       </span>
                     </li>
                     <li className="flex items-start gap-2.5">
-                      <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <Check className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                       <span>
-                        <strong>1-Click Tap to Accept on Phone:</strong> Your
-                        human agent taps the email on their iPhone or Android to
-                        add the showing to Google Calendar, Apple Calendar, or
-                        Outlook.
+                        <strong>1-Tap Mobile Calendar Accept:</strong> Agents
+                        accept from Apple Calendar, Google Calendar, or Outlook
+                        directly on their phone.
                       </span>
                     </li>
                   </ul>
                 </div>
 
-                <div className="lg:col-span-7 rounded-xl bg-white border border-slate-200 p-6 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+                <div className="lg:col-span-7 rounded-xl bg-white border border-zinc-200/90 p-6 space-y-5">
+                  <div className="flex items-center justify-between border-b border-zinc-100 pb-4">
                     <div>
-                      <div className="text-sm font-bold text-slate-900">
-                        Human Agent Roster & Direct Calendar Dispatch
+                      <div className="text-sm font-semibold text-zinc-950">
+                        Human Agent Roster &amp; Direct Calendar Dispatch
                       </div>
-                      <div className="text-xs text-slate-500">
-                        Managed centrally by Brokerage Owner · Instant .ics
-                        email delivery
+                      <div className="text-xs text-zinc-500">
+                        Managed centrally · Instant .ics email delivery
                       </div>
                     </div>
-                    <span className="px-3 py-1 rounded-md bg-slate-900 text-white text-xs font-mono">
+                    <span className="text-xs font-mono text-zinc-600 tabular-nums">
                       3 Field Agents Active
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                    <div className="p-4 rounded-xl bg-[#FAF9F7] border border-zinc-200/80 space-y-2">
                       <div className="flex items-center justify-between">
                         <div>
-                          <div className="font-bold text-slate-900 text-sm">
+                          <div className="font-semibold text-zinc-950 text-sm">
                             Victoria Sterling
                           </div>
-                          <div className="text-xs text-slate-500">
-                            Senior Luxury Partner · Penthaouses
+                          <div className="text-xs text-zinc-500">
+                            Senior Luxury Partner · Penthouses
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                        <span className="text-[11px] font-medium text-emerald-700">
                           Available
                         </span>
                       </div>
-                      <div className="text-xs font-mono text-slate-600 bg-white px-2.5 py-1.5 rounded border border-slate-200">
-                        ✉ victoria@atelierestate.com
+                      <div className="text-xs font-mono text-zinc-600">
+                        victoria@atelierestate.com
                       </div>
-                      <div className="flex items-center justify-between pt-1 text-[11px] text-emerald-700 font-medium">
-                        <span>✓ Direct .ics Invite Ready</span>
-                        <span>4 Tours This Week</span>
+                      <div className="flex items-center justify-between pt-2 border-t border-zinc-200/60 text-[11px] text-zinc-600">
+                        <span className="text-emerald-700 font-medium">
+                          Direct .ics ready
+                        </span>
+                        <span className="tabular-nums">4 tours this week</span>
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                    <div className="p-4 rounded-xl bg-[#FAF9F7] border border-zinc-200/80 space-y-2">
                       <div className="flex items-center justify-between">
                         <div>
-                          <div className="font-bold text-slate-900 text-sm">
+                          <div className="font-semibold text-zinc-950 text-sm">
                             Devon Brooks
                           </div>
-                          <div className="text-xs text-slate-500">
+                          <div className="text-xs text-zinc-500">
                             Architectural Estates Specialist
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                        <span className="text-[11px] font-medium text-emerald-700">
                           Available
                         </span>
                       </div>
-                      <div className="text-xs font-mono text-slate-600 bg-white px-2.5 py-1.5 rounded border border-slate-200">
-                        ✉ devon@atelierestate.com
+                      <div className="text-xs font-mono text-zinc-600">
+                        devon@atelierestate.com
                       </div>
-                      <div className="flex items-center justify-between pt-1 text-[11px] text-emerald-700 font-medium">
-                        <span>✓ Direct .ics Invite Ready</span>
-                        <span>3 Tours This Week</span>
+                      <div className="flex items-center justify-between pt-2 border-t border-zinc-200/60 text-[11px] text-zinc-600">
+                        <span className="text-emerald-700 font-medium">
+                          Direct .ics ready
+                        </span>
+                        <span className="tabular-nums">3 tours this week</span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="pt-3 border-t border-zinc-100 text-xs text-zinc-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                      <div className="font-bold">
-                        Automated Showing Dispatch Packet Sent
-                      </div>
-                      <div className="text-emerald-800 mt-0.5">
-                        Includes RFC 5545 <code className="font-mono">.ics</code>{' '}
-                        attachment, Google Calendar 1-click link, buyer phone,
-                        and AI sentiment notes.
-                      </div>
+                      <span className="font-semibold text-zinc-950">
+                        Automated Showing Dispatch Packet:
+                      </span>{' '}
+                      Includes <code className="font-mono">.ics</code>{' '}
+                      attachment, buyer phone, and AI sentiment briefing.
                     </div>
-                    <span className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-semibold shrink-0 text-center">
-                      Zero Employee OAuth
+                    <span className="text-[11px] font-mono text-emerald-700 shrink-0">
+                      Zero Agent OAuth
                     </span>
                   </div>
                 </div>
@@ -872,56 +855,55 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             {activeShowcaseTab === 'sentiment' && (
               <div className="p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
                 <div className="lg:col-span-5 space-y-4">
-                  <div className="text-xs font-mono uppercase tracking-wider text-slate-500 font-semibold">
+                  <div className="text-[11px] font-mono uppercase tracking-[0.15em] text-zinc-500">
                     1-Click Deal Intelligence
                   </div>
-                  <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-slate-900">
-                    Instant AI Buyer Sentiment & Executive Deal Briefing
+                  <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-zinc-950 text-balance">
+                    Instant AI Buyer Sentiment &amp; Executive Deal Briefing
                   </h3>
-                  <p className="text-sm text-slate-600 leading-relaxed">
-                    Click <strong>"Analyze with AI"</strong> on any lead in your
-                    Leads DB. The engine evaluates every WhatsApp message,
-                    email reply, budget signal, and property preference to score
-                    intent and give you 1-click actions.
+                  <p className="text-sm text-zinc-600 leading-relaxed">
+                    Evaluate every WhatsApp reply, phone negotiation, budget
+                    signal, and listing match to score intent 0–100 and surface
+                    recommended next steps.
                   </p>
                 </div>
 
-                <div className="lg:col-span-7 rounded-xl bg-white border border-slate-200 p-6 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+                <div className="lg:col-span-7 rounded-xl bg-white border border-zinc-200/90 p-6 space-y-4">
+                  <div className="flex items-center justify-between border-b border-zinc-100 pb-3.5">
                     <div>
-                      <div className="text-sm font-bold text-slate-900">
-                        Executive AI Briefing · Lead: Alexander Wright
+                      <div className="text-sm font-semibold text-zinc-950">
+                        Executive AI Briefing · Alexander Wright
                       </div>
-                      <div className="text-xs text-slate-500">
-                        Inquired on: Pacific Bluff Glass Estate ($12,500,000)
+                      <div className="text-xs text-zinc-500">
+                        Pacific Bluff Glass Estate ($12,500,000)
                       </div>
                     </div>
-                    <span className="px-3 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-mono font-bold">
-                      HIGH INTENT · 95/100
+                    <span className="text-xs font-mono font-semibold text-emerald-700 tabular-nums">
+                      High Intent · 95/100
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    "Buyer has verified liquidity and requested coastal bluff
-                    geotechnical disclosures plus private helipad clearance.
-                    Strong urgency ahead of Q2 relocation."
+                  <p className="text-xs text-zinc-600 leading-relaxed">
+                    &ldquo;Buyer has verified liquidity and requested coastal
+                    bluff geotechnical disclosures plus private helipad clearance.
+                    Strong urgency ahead of Q2 relocation.&rdquo;
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
-                      <div className="font-semibold text-slate-900">
-                        Recommended Action #1 (Immediate)
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-zinc-100 text-xs">
+                    <div className="space-y-1">
+                      <div className="font-semibold text-zinc-950">
+                        01 · Immediate Action
                       </div>
-                      <p className="text-slate-600">
-                        Assign Senior Agent Victoria Sterling & dispatch Saturday
-                        11:00 AM private viewing invite (.ics).
+                      <p className="text-zinc-600">
+                        Assign Senior Partner Victoria Sterling &amp; dispatch
+                        Saturday 11:00 AM private viewing invite (.ics).
                       </p>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
-                      <div className="font-semibold text-slate-900">
-                        Recommended Action #2 (Follow-Up)
+                    <div className="space-y-1">
+                      <div className="font-semibold text-zinc-950">
+                        02 · Follow-Up Packet
                       </div>
-                      <p className="text-slate-600">
+                      <p className="text-zinc-600">
                         Send Malibu coastal architectural comps packet via
-                        connected Resend / Brevo email.
+                        connected Resend or Brevo email.
                       </p>
                     </div>
                   </div>
@@ -934,14 +916,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               <div className="p-6 sm:p-10 space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <div className="text-xs font-mono uppercase tracking-wider text-slate-500 font-semibold">
+                    <div className="text-[11px] font-mono uppercase tracking-[0.15em] text-zinc-500">
                       Full Pipeline Transparency
                     </div>
-                    <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-slate-900">
+                    <h3 className="font-serif text-2xl sm:text-3xl font-semibold text-zinc-950">
                       6-Stage Real Estate Conversion Funnel
                     </h3>
                   </div>
-                  <span className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-mono font-semibold text-slate-800 shadow-2xs">
+                  <span className="text-xs font-mono font-semibold text-zinc-800 tabular-nums">
                     Active Pipeline Volume: $48.6M
                   </span>
                 </div>
@@ -952,50 +934,50 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       stage: '01 · Inbound',
                       count: '54 Leads',
                       sub: 'Web, WhatsApp, IG',
-                      accent: 'border-slate-200 bg-white',
+                      accent: 'border-zinc-200/80 bg-white',
                     },
                     {
                       stage: '02 · AI Qualified',
                       count: '41 Leads',
                       sub: '76% Qualification',
-                      accent: 'border-slate-200 bg-white',
+                      accent: 'border-zinc-200/80 bg-white',
                     },
                     {
-                      stage: '03 · Follow-Up Sent',
+                      stage: '03 · Follow-Up',
                       count: '35 Leads',
                       sub: 'Resend / Brevo / WA',
-                      accent: 'border-slate-200 bg-white',
+                      accent: 'border-zinc-200/80 bg-white',
                     },
                     {
                       stage: '04 · Tour Booked',
                       count: '22 Showings',
                       sub: '.ics Sent to Agent',
-                      accent: 'border-slate-300 bg-white',
+                      accent: 'border-zinc-300 bg-white',
                     },
                     {
                       stage: '05 · Offer In',
                       count: '9 Offers',
                       sub: 'Under Negotiation',
-                      accent: 'border-slate-300 bg-white',
+                      accent: 'border-zinc-300 bg-white',
                     },
                     {
                       stage: '06 · Closed Deal',
                       count: '6 Properties',
                       sub: '$21.4M Closed',
-                      accent: 'border-emerald-300 bg-emerald-50/50',
+                      accent: 'border-emerald-300 bg-emerald-50/40',
                     },
                   ].map((item) => (
                     <div
                       key={item.stage}
-                      className={`p-4 rounded-xl border shadow-2xs ${item.accent}`}
+                      className={`p-4 rounded-xl border ${item.accent}`}
                     >
-                      <div className="text-[11px] font-mono uppercase text-slate-500">
+                      <div className="text-[11px] font-mono uppercase text-zinc-500">
                         {item.stage}
                       </div>
-                      <div className="text-xl font-bold text-slate-900 mt-2">
+                      <div className="text-xl font-semibold text-zinc-950 mt-2 tabular-nums">
                         {item.count}
                       </div>
-                      <div className="text-xs text-slate-500 mt-1">
+                      <div className="text-xs text-zinc-500 mt-1">
                         {item.sub}
                       </div>
                     </div>
@@ -1007,23 +989,23 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         </div>
       </section>
 
-      {/* Architectural Portfolio & Omnichannel Bento Grid */}
+      {/* Architectural Portfolio & Omnichannel Grid */}
       <section
         id="portfolio-bento"
-        className="py-20 lg:py-28 border-b border-slate-200/80"
+        className="py-20 lg:py-28 border-b border-zinc-200/80"
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="max-w-2xl mb-12">
-            <div className="text-xs font-semibold uppercase tracking-[0.15em] text-slate-500 mb-2">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500 mb-2">
               Curated for High-Performing Brokerages
-            </div>
-            <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-slate-900 tracking-tight">
+            </p>
+            <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-zinc-950 tracking-tight text-balance">
               Every Listing Synchronized With Your AI Workforce
             </h2>
-            <p className="text-sm sm:text-base text-slate-600 mt-2">
-              Your AI employees know every bedroom count, architectural highlight,
-              price point, and assigned closing agent across your entire luxury
-              inventory.
+            <p className="text-sm sm:text-base text-zinc-600 mt-2">
+              Your AI employees know every bedroom count, architectural
+              highlight, price floor, and assigned closing agent across your
+              active inventory.
             </p>
           </div>
 
@@ -1035,7 +1017,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 loc: 'SoHo · New York',
                 price: '$8,900,000',
                 agent: 'Victoria Sterling',
-                stats: '14 Inbound Buyers Qualified by Elena',
+                stats: '14 buyers qualified by Elena',
               },
               {
                 img: pacificBluffImg,
@@ -1043,7 +1025,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 loc: 'Malibu · California',
                 price: '$12,500,000',
                 agent: 'Devon Brooks',
-                stats: '9 Private Viewings Dispatched via .ics',
+                stats: '9 viewings dispatched via .ics',
               },
               {
                 img: beaconTownhouseImg,
@@ -1051,32 +1033,32 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 loc: 'Boston · Massachusetts',
                 price: '$5,450,000',
                 agent: 'Marcus Vance',
-                stats: '94/100 Avg Buyer Sentiment Score',
+                stats: '94/100 avg buyer intent',
               },
             ].map((prop) => (
               <div
                 key={prop.title}
-                className="group rounded-2xl bg-white border border-slate-200/90 overflow-hidden shadow-xs hover:shadow-md transition"
+                className="group rounded-2xl bg-white border border-zinc-200/90 overflow-hidden transition-colors hover:border-zinc-300"
               >
-                <div className="relative h-56 overflow-hidden">
+                <div className="relative aspect-[16/10] overflow-hidden bg-zinc-100">
                   <img
                     src={prop.img}
                     alt={prop.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+                    className="w-full h-full object-cover group-hover:scale-103 transition duration-500"
                   />
-                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-white/95 text-slate-900 text-[11px] font-mono font-semibold shadow-2xs">
-                    {prop.price}
-                  </div>
                 </div>
-                <div className="p-5 space-y-2">
-                  <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500">
-                    {prop.loc}
+                <div className="p-5 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+                    <span>{prop.loc}</span>
+                    <span className="font-semibold text-zinc-950 tabular-nums">
+                      {prop.price}
+                    </span>
                   </div>
-                  <h3 className="font-serif text-xl font-semibold text-slate-900">
+                  <h3 className="font-serif text-xl font-semibold text-zinc-950">
                     {prop.title}
                   </h3>
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-                    <span>Assigned: {prop.agent}</span>
+                  <div className="pt-3 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-500">
+                    <span>{prop.agent}</span>
                     <span className="text-emerald-700 font-medium">
                       {prop.stats}
                     </span>
@@ -1091,67 +1073,66 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       {/* Owner-Driven Onboarding & License Key Delivery Flow */}
       <section
         id="owner-workflow"
-        className="py-20 lg:py-24 border-b border-slate-200/80 bg-white"
+        className="py-20 lg:py-24 border-b border-zinc-200/80 bg-white"
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="max-w-2xl mb-12">
-            <div className="text-xs font-semibold uppercase tracking-[0.15em] text-slate-500 mb-2">
-              White-Glove Deployment & License Lock
-            </div>
-            <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-slate-900 tracking-tight">
-              How We Onboard Your Brokerage & Issue Your License Key
+            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500 mb-2">
+              White-Glove Deployment &amp; License Lock
+            </p>
+            <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-zinc-950 tracking-tight text-balance">
+              How We Onboard Your Brokerage &amp; Issue Your License Key
             </h2>
-            <p className="text-sm sm:text-base text-slate-600 mt-2">
-              To ensure verified email deliverability (Resend / Brevo) and
-              custom WhatsApp/website webhook mapping, every workspace is
-              provisioned on a guided call and locked via cryptographic License
-              Key.
+            <p className="text-sm sm:text-base text-zinc-600 mt-2">
+              To ensure verified email deliverability and custom WhatsApp/voice
+              webhook mapping, each workspace is provisioned on a guided call
+              and protected by a private License Key.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="p-6 rounded-2xl bg-[#FAF9F6] border border-slate-200/90 space-y-3">
-              <div className="w-9 h-9 rounded-lg bg-slate-900 text-white font-mono text-xs font-bold flex items-center justify-center">
+            <div className="p-6 rounded-2xl bg-[#FAF9F7] border border-zinc-200/80 space-y-3">
+              <div className="font-mono text-xs font-semibold text-zinc-400">
                 01
               </div>
-              <h3 className="text-lg font-bold text-slate-900">
-                Submit Enquiry & Hop on a 15-Min Call
+              <h3 className="font-serif text-xl font-semibold text-zinc-950">
+                Submit Enquiry &amp; 15-Min Call
               </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Complete the enquiry form below. We connect with you via call or
-                WhatsApp to review your lead sources, property inventory, and
-                human agent roster.
+              <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
+                Complete the enquiry form below. We connect via call or
+                WhatsApp to review your lead sources, inventory, and human agent
+                roster.
               </p>
             </div>
 
-            <div className="p-6 rounded-2xl bg-[#FAF9F6] border border-slate-200/90 space-y-3">
-              <div className="w-9 h-9 rounded-lg bg-slate-900 text-white font-mono text-xs font-bold flex items-center justify-center">
+            <div className="p-6 rounded-2xl bg-[#FAF9F7] border border-zinc-200/80 space-y-3">
+              <div className="font-mono text-xs font-semibold text-zinc-400">
                 02
               </div>
-              <h3 className="text-lg font-bold text-slate-900">
-                Channel Setup & Payment Verification
+              <h3 className="font-serif text-xl font-semibold text-zinc-950">
+                Channel Setup &amp; Domain Verification
               </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Once your package is confirmed, we configure your Resend/Brevo
-                transactional domain, website lead webhook, and Master Schedule
+              <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
+                We configure your Resend/Brevo transactional domain, website
+                lead webhook, outbound voice triggers, and Master Schedule
                 dispatch rules.
               </p>
             </div>
 
-            <div className="p-6 rounded-2xl bg-[#FAF9F6] border border-slate-900/20 space-y-3">
-              <div className="w-9 h-9 rounded-lg bg-emerald-700 text-white font-mono text-xs font-bold flex items-center justify-center">
+            <div className="p-6 rounded-2xl bg-[#FAF9F7] border border-zinc-900/20 space-y-3">
+              <div className="font-mono text-xs font-semibold text-emerald-700">
                 03
               </div>
-              <h3 className="text-lg font-bold text-slate-900">
-                Instant Unlock via Client License Key
+              <h3 className="font-serif text-xl font-semibold text-zinc-950">
+                Instant Unlock via License Key
               </h3>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                You receive your dedicated{' '}
-                <code className="font-mono text-xs bg-white px-1.5 py-0.5 rounded border border-slate-200 text-slate-900">
+              <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
+                Receive your dedicated{' '}
+                <code className="font-mono text-xs text-zinc-900">
                   ESTATE-PRO-XXXX
                 </code>{' '}
-                key. Click <strong>Client Sign In</strong> at the top of this
-                page to enter your live brokerage command center.
+                key and sign in at the top of this page to enter your live
+                command center.
               </p>
             </div>
           </div>
@@ -1161,18 +1142,17 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       {/* B2B Send Enquiry & Strategy Call Section */}
       <section id="send-enquiry" className="py-24">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="rounded-2xl bg-white border border-slate-200/90 p-8 sm:p-12 shadow-lg">
+          <div className="rounded-2xl bg-white border border-zinc-200/90 p-8 sm:p-12">
             <div className="max-w-2xl mb-8">
-              <div className="text-xs font-semibold uppercase tracking-[0.15em] text-emerald-700 mb-2">
-                Deploy In Your Real Estate Agency
-              </div>
-              <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-slate-900 tracking-tight">
-                Send Enquiry & Schedule Your Onboarding Call
+              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-700 mb-2">
+                Deploy in Your Real Estate Agency
+              </p>
+              <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-zinc-950 tracking-tight text-balance">
+                Send Enquiry &amp; Schedule Your Onboarding Call
               </h2>
-              <p className="text-sm text-slate-600 mt-2">
-                Submit your agency details below. Your enquiry is logged
-                directly in our Admin Command Center and triggers an instant
-                WhatsApp & Strategy Call booking link.
+              <p className="text-sm text-zinc-600 mt-2">
+                Submit your agency details below to schedule your guided
+                onboarding call and workspace provisioning.
               </p>
             </div>
 
@@ -1187,7 +1167,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               <form onSubmit={handleSubmitEnquiry} className="space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Real Estate Brokerage Name *
                     </label>
                     <input
@@ -1195,12 +1175,12 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       required
                       value={agencyName}
                       onChange={(e) => setAgencyName(e.target.value)}
-                      placeholder="e.g., Sotheby's International / Prestige Realty"
-                      className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none transition"
+                      placeholder="e.g., Prestige Luxury Realty"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Your Full Name (Owner / Partner) *
                     </label>
                     <input
@@ -1209,14 +1189,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       value={contactName}
                       onChange={(e) => setContactName(e.target.value)}
                       placeholder="e.g., Vikram Singhania"
-                      className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none transition"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Work Email Address *
                     </label>
                     <input
@@ -1225,11 +1205,11 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="owner@yourbrokerage.com"
-                      className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none transition"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Phone / WhatsApp Number *
                     </label>
                     <input
@@ -1237,21 +1217,21 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       required
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+91 98765 43210 or +1 555 019 2834"
-                      className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none transition"
+                      placeholder="+1 555 019 2834"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Number of Field Agents
                     </label>
                     <select
                       value={teamSize}
                       onChange={(e) => setTeamSize(e.target.value)}
-                      className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none transition"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                     >
                       <option value="1-5 Agents">1 – 5 Field Agents</option>
                       <option value="6-15 Agents">6 – 15 Field Agents</option>
@@ -1262,13 +1242,13 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                       Monthly Inbound Buyer Leads
                     </label>
                     <select
                       value={monthlyLeads}
                       onChange={(e) => setMonthlyLeads(e.target.value)}
-                      className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none transition"
+                      className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                     >
                       <option value="Under 100 Leads/mo">
                         Under 100 Leads / month
@@ -1287,22 +1267,22 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700 mb-1.5">
-                    Which Channels & Workflows Do You Want to Automate?
+                  <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                    Which Channels &amp; Workflows Do You Want to Automate?
                   </label>
                   <textarea
                     rows={3}
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
-                    placeholder="e.g., Website lead webhook, WhatsApp Business auto-qualification, Resend/Brevo email follow-ups, and direct .ics calendar invites for our 12 field agents..."
-                    className="w-full px-4 py-3 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none transition"
+                    placeholder="e.g., AI outbound qualification calls, WhatsApp auto-qualification, Resend/Brevo email follow-ups, and direct .ics calendar invites for our field agents..."
+                    className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={isSubmittingEnquiry}
-                  className="w-full py-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-sm tracking-wide transition shadow-md cursor-pointer flex items-center justify-center gap-2"
+                  className="w-full py-3.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white font-medium text-sm tracking-wide transition-colors cursor-pointer flex items-center justify-center gap-2"
                 >
                   <span>
                     {isSubmittingEnquiry
@@ -1463,54 +1443,52 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         </div>
       </section>
 
-      {/* Footer */}
-      <footer className="py-12 border-t border-slate-200/80 bg-white text-xs text-slate-500">
+      {/* Quiet Footer */}
+      <footer className="py-10 border-t border-zinc-200/80 bg-white text-xs text-zinc-500">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center font-serif font-bold text-xs">
+            <span className="w-7 h-7 rounded-lg bg-zinc-950 text-white flex items-center justify-center font-serif font-semibold text-xs">
               AE
-            </div>
-            <span className="font-medium text-slate-700">
+            </span>
+            <span className="font-medium text-zinc-700">
               © {new Date().getFullYear()} {brandName}. Built for Luxury Real
               Estate Brokerages.
             </span>
           </div>
-          <div className="flex items-center gap-5">
-            <button
-              onClick={() => {
-                setLoginError(null);
-                setShowLicenseModal(true);
-              }}
-              className="text-slate-900 font-semibold hover:underline underline-offset-4 cursor-pointer flex items-center gap-1.5"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Client Portal Sign In</span>
-            </button>
-          </div>
+          <button
+            onClick={() => {
+              setLoginError(null);
+              setShowLicenseModal(true);
+            }}
+            className="text-zinc-900 font-medium hover:underline underline-offset-4 cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <Lock className="w-3.5 h-3.5 text-zinc-500" />
+            <span>Client Portal Sign In</span>
+          </button>
         </div>
       </footer>
 
       {/* Secure License Sign-In Modal */}
       {showLicenseModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            <div className="px-6 py-5 bg-slate-900 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center text-amber-300">
+        <div className="fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-zinc-200 shadow-2xl overflow-hidden">
+            <div className="px-6 py-5 border-b border-zinc-100 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-zinc-950 text-white flex items-center justify-center">
                   <KeyRound className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold leading-tight">
+                  <h3 className="text-base font-semibold text-zinc-950 leading-tight">
                     Brokerage Workspace Sign In
                   </h3>
-                  <p className="text-[11px] text-slate-300">
+                  <p className="text-[11px] text-zinc-500">
                     Encrypted License Key Authentication
                   </p>
                 </div>
               </div>
               <button
                 onClick={() => setShowLicenseModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1518,17 +1496,17 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
             <form onSubmit={handleVerifyLicense} className="p-6 space-y-4">
               {/* Segmented Auth Mode Switcher */}
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-zinc-100 border border-zinc-200/70">
                 <button
                   type="button"
                   onClick={() => {
                     setAuthMode('login');
                     setLoginError(null);
                   }}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  className={`py-2 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     authMode === 'login'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-zinc-950 shadow-2xs'
+                      : 'text-zinc-600 hover:text-zinc-950'
                   }`}
                 >
                   Email Sign In
@@ -1539,10 +1517,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                     setAuthMode('register');
                     setLoginError(null);
                   }}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  className={`py-2 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     authMode === 'register'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-zinc-950 shadow-2xs'
+                      : 'text-zinc-600 hover:text-zinc-950'
                   }`}
                 >
                   Create Account
@@ -1553,10 +1531,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                     setAuthMode('license');
                     setLoginError(null);
                   }}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                  className={`py-2 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     authMode === 'license'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-zinc-950 shadow-2xs'
+                      : 'text-zinc-600 hover:text-zinc-950'
                   }`}
                 >
                   License Key
@@ -1571,7 +1549,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                   Work Email or Sign-In ID
                 </label>
                 <input
@@ -1581,13 +1559,13 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
                   placeholder="name@brokerage.com or temporary"
-                  className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                 />
               </div>
 
               {(authMode === 'login' || authMode === 'register') && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                     {authMode === 'register'
                       ? 'Create Password (min. 8 characters)'
                       : 'Password'}
@@ -1599,7 +1577,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F6] border border-slate-300 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                   />
                 </div>
               )}
@@ -1607,13 +1585,13 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               {(authMode === 'register' || authMode === 'license') && (
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-semibold text-slate-700">
+                    <label className="block text-xs font-medium text-zinc-700">
                       Brokerage License Key
                     </label>
                     <button
                       type="button"
                       onClick={() => setShowKeyText((prev) => !prev)}
-                      className="text-[11px] font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                      className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 cursor-pointer"
                     >
                       {showKeyText ? 'Hide Key' : 'Show Key'}
                     </button>
@@ -1625,7 +1603,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                     onChange={(e) => setLicenseKeyInput(e.target.value)}
                     placeholder="••••-••••-••••"
                     autoComplete="off"
-                    className="w-full px-4 py-2.5 rounded-xl bg-[#FAF9F6] border border-slate-300 font-mono text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 font-mono text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
                   />
                 </div>
               )}
@@ -1633,7 +1611,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               <button
                 type="submit"
                 disabled={isVerifyingLicense}
-                className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold text-xs transition shadow-md cursor-pointer"
+                className="w-full py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white font-medium text-xs transition-colors cursor-pointer"
               >
                 {isVerifyingLicense
                   ? 'Signing In...'
@@ -1644,17 +1622,17 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   : 'Verify License & Unlock Workspace'}
               </button>
 
-              <p className="text-[11px] text-slate-500 leading-relaxed">
+              <p className="text-[11px] text-zinc-500 leading-relaxed">
                 Each brokerage gets a cryptographically isolated AES-256-GCM
                 vault and private workspace on this server.
               </p>
 
-              <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 leading-relaxed flex items-center justify-between">
+              <div className="pt-3 border-t border-zinc-100 text-[11px] text-zinc-500 leading-relaxed flex items-center justify-between">
                 <span>Need a Brokerage License Key?</span>
                 <a
                   href="#send-enquiry"
                   onClick={() => setShowLicenseModal(false)}
-                  className="font-semibold text-slate-900 hover:underline"
+                  className="font-medium text-zinc-950 hover:underline underline-offset-4"
                 >
                   Book Onboarding Call →
                 </a>

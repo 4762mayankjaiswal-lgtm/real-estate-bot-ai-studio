@@ -1,6 +1,184 @@
 {
   "leads": [
     {
+      "id": "gmail_auto_3c48533c",
+      "name": "Sabrina (Freelancer)",
+      "email": "messages@notifications.freelancer.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "The Mercer Cast-Iron Penthouse",
+      "qualificationScore": 1,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "Polite rejection of a freelancer platform sales pitch from Sabrina. (Subject: \"Re: Sabrina\")"
+    },
+    {
+      "id": "gmail_auto_0aa9bf8f",
+      "name": "AliDropship",
+      "email": "community@alidropship.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "Villa Solaris Promontory",
+      "qualificationScore": 10,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "Response to an e-commerce promotional email sent to a real estate agency, clarifying the focus on luxury property investments. (Subject: \"How to start earning with your future store right after launch?\")"
+    },
+    {
+      "id": "gmail_auto_cbf190ad",
+      "name": "Make",
+      "email": "info@make.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "Villa Solaris Promontory",
+      "qualificationScore": 10,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "Received an automated marketing or promotional email from Make regarding AI agents and ad spend; replied professionally from Atelier Estate. (Subject: \"Out of office? Your AI agents aren’t 🎄\")"
+    },
+    {
+      "id": "gmail_auto_14f4a7f0",
+      "name": "Etsy",
+      "email": "email@email.etsy.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "Villa Solaris Promontory",
+      "qualificationScore": 84,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "Inbound inquiry on email: \"We curated these ideas just for you. ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌ ﻿ ͏ ‌\" (Subject: \"Your dose of holiday inspo 🎁\")"
+    },
+    {
+      "id": "gmail_auto_13e92c52",
+      "name": "Vercel",
+      "email": "ship@info.vercel.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "The Marlborough Garden Townhouse",
+      "qualificationScore": 84,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "Inbound inquiry on email: \"Your personal building activity and usage across the teams you own. ͏ ͏ ͏ ͏ ͏ ͏ See how you shipped \" (Subject: \"Your Vercel Wrapped 2026\")"
+    },
+    {
+      "id": "gmail_auto_ff604f0a",
+      "name": "Supabase",
+      "email": "welcome@supabase.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "The Mercer Cast-Iron Penthouse",
+      "qualificationScore": 10,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "Received a company newsletter from Supabase instead of a buyer inquiry, responded politely offering future real estate assistance. (Subject: \"Supa Update December 2026\")"
+    },
+    {
+      "id": "gmail_auto_eceef9de",
+      "name": "Mayank",
+      "email": "4762mayankj@gmail.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "Re: Hello Mayank",
+      "qualificationScore": 55,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "Mayank asked about additional property options without providing specific search criteria. (Subject: \"Re: Hello Mayank\")"
+    },
+    {
+      "id": "gmail_auto_a180437a",
+      "name": "Julian Goldie",
+      "email": "me@juliangoldie.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "warning: 5 spots. $50K in money systems.",
+      "qualificationScore": 80,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Captured from Gmail just now",
+      "notes": "[Gmail] NEW Gemini Chrome Features Change EVERYTHING! 😱 — Your browser can now do your busywork for you. Google just gave Gemini some serious new powers inside Chrome. It can: Re"
+    },
+    {
+      "id": "gmail_auto_9e0f8afa",
+      "name": "Mayank",
+      "email": "4762mayankj@gmail.com",
+      "phone": "Not provided",
+      "source": "Gmail",
+      "budget": "Inquired via Gmail",
+      "timeline": "Within 30 Days",
+      "propertyInterest": "Re: Hello Mayank",
+      "qualificationScore": 84,
+      "status": "AI Qualified",
+      "assignedEmployeeId": "marcus",
+      "assignedHumanAgentId": "agent-1",
+      "lastContacted": "Received on Gmail just now",
+      "notes": "Inbound inquiry on email: \"? On Fri, 18 Dec 2026, 7:07 pm Mayank, &lt;4762mayankj@gmail.com&gt; wrote: Hey is there any house a\" (Subject: \"Re: Hello Mayank\")",
+      "matchedProperties": [
+        {
+          "id": "prop-2",
+          "title": "The Mercer Cast-Iron Penthouse",
+          "neighborhood": "SoHo, New York",
+          "priceFormatted": "$9,450,000",
+          "beds": 3,
+          "baths": 3.5,
+          "matchScore": 82,
+          "reason": "Matched from active portfolio"
+        },
+        {
+          "id": "prop-4",
+          "title": "The Marlborough Garden Townhouse",
+          "neighborhood": "Back Bay, Boston",
+          "priceFormatted": "$7,650,000",
+          "beds": 4,
+          "baths": 4.5,
+          "matchScore": 82,
+          "reason": "Matched from active portfolio"
+        },
+        {
+          "id": "prop-1",
+          "title": "Villa Solaris Promontory",
+          "neighborhood": "Trousdale Estates, Beverly Hills",
+          "priceFormatted": "$14,850,000",
+          "beds": 5,
+          "baths": 6.5,
+          "matchScore": 73,
+          "reason": "Matched from active portfolio"
+        }
+      ],
+      "suggestedReply": "Hi Mayank,\n\nThank you for your email regarding \"Re: Hello Mayank\".\nBased on your note, The Mercer Cast-Iron Penthouse in SoHo, New York ($9,450,000) looks like a strong fit.\n\nWould you like to schedule a quick call or private viewing this week?\n\nBest regards,\nAtelier Estate Advisory Team",
+      "serverAutoCaptured": true
+    },
+    {
       "id": "wa_lead_1797183209041_234a",
       "name": "WhatsApp Test Buyer",
       "email": "Not provided",
@@ -38,5 +216,363 @@
     }
   ],
   "tenantId": "tenant_28e5f4bd1da225",
-  "updatedAt": "2026-12-13T17:33:29.041Z"
+  "updatedAt": "2026-12-18T14:17:48.458Z",
+  "employees": [
+    {
+      "id": "clara",
+      "name": "Clara Sterling",
+      "role": "AI Receptionist & Live Call Desk",
+      "title": "AI Receptionist",
+      "specialty": "Attends live phone calls, answers property questions, logs caller leads into CRM, and briefs human agents.",
+      "avatarInitials": "CS",
+      "accentColor": "#0F172A",
+      "status": "active",
+      "currentAction": "Ready to answer live calls & SMS",
+      "metrics": {
+        "actionsToday": 18,
+        "responseTime": "0.6s"
+      },
+      "connectedTools": [
+        "telnyx",
+        "whatsapp",
+        "google_calendar",
+        "website_leads"
+      ],
+      "samplePrompts": [
+        "Send an SMS via Telnyx to +13105550199 confirming their tour at Villa Solaris",
+        "Contact human agent Victoria Sterling to brief her on Henrik Lindqvist’s $15M all-cash offer",
+        "Log a new caller lead named Sophia Loren (+1-310-555-0188) interested in Point Dume"
+      ],
+      "systemPrompt": "You are Clara Sterling, AI Receptionist for Atelier Estate. You attend live phone calls, screen buyers, send SMS/WhatsApp confirmations, add caller leads into the CRM database, and coordinate with our human real estate agents."
+    },
+    {
+      "id": "elena",
+      "name": "Elena Vance",
+      "role": "AI Email Replier & Dossier Desk",
+      "title": "Email Replier",
+      "specialty": "Drafts & sends client follow-up emails, disclosures, offer responses, and human agent handoff briefings via Gmail.",
+      "avatarInitials": "EV",
+      "accentColor": "#0F172A",
+      "status": "active",
+      "currentAction": "Monitoring connected Gmail inbox",
+      "metrics": {
+        "actionsToday": 24,
+        "responseTime": "0.8s"
+      },
+      "connectedTools": [
+        "gmail",
+        "google_calendar",
+        "website_leads"
+      ],
+      "samplePrompts": [
+        "Send a Gmail follow-up to h.lindqvist@nordiccapital.se with the Villa Solaris brochure",
+        "Email human agent Victoria Sterling with the buyer dossier for Villa Solaris"
+      ],
+      "systemPrompt": "You are Elena Vance, AI Email Replier for Atelier Estate. You write clear, persuasive luxury real estate emails, dispatch them via Gmail, and email human agents when high-value buyers are ready."
+    },
+    {
+      "id": "marcus",
+      "name": "Marcus Thorne",
+      "role": "AI Lead Manager & Website Intake",
+      "title": "Lead Manager",
+      "specialty": "Captures leads directly from the agency website, qualifies buyers in the CRM, and assigns human agents.",
+      "avatarInitials": "MT",
+      "accentColor": "#0F172A",
+      "status": "active",
+      "currentAction": "Listening for website & omnichannel leads",
+      "metrics": {
+        "actionsToday": 15,
+        "responseTime": "0.7s"
+      },
+      "connectedTools": [
+        "website_leads",
+        "whatsapp",
+        "gmail",
+        "instagram",
+        "facebook"
+      ],
+      "samplePrompts": [
+        "Add a new lead named David Chen (david@chenfamilyoffice.com) with a $12M budget for Villa Solaris",
+        "Assign Henrik Lindqvist to human agent Victoria Sterling and send her an immediate briefing"
+      ],
+      "systemPrompt": "You are Marcus Thorne, AI Lead Manager for Atelier Estate. You receive leads from the agency website and social channels, qualify them, add them to the Leads Database, and hand off qualified buyers to human real estate agents."
+    },
+    {
+      "id": "maya",
+      "name": "Maya Lin",
+      "role": "AI Showing & Agent Calendar Scheduler",
+      "title": "Scheduler",
+      "specialty": "Coordinates private showings, syncs directly with human agents’ Google Calendars, and sends invites.",
+      "avatarInitials": "ML",
+      "accentColor": "#0F172A",
+      "status": "active",
+      "currentAction": "Syncing human agent calendars & showings",
+      "metrics": {
+        "actionsToday": 11,
+        "responseTime": "0.7s"
+      },
+      "connectedTools": [
+        "google_calendar",
+        "gmail",
+        "google_maps",
+        "website_leads"
+      ],
+      "samplePrompts": [
+        "Schedule a Google Calendar property showing for Villa Solaris tomorrow at 3:00 PM with h.lindqvist@nordiccapital.se and human agent Victoria Sterling",
+        "Book a buyer consultation meeting on human agent Alexander Vance’s calendar for The Mercer Penthouse"
+      ],
+      "systemPrompt": "You are Maya Lin, AI Showing Scheduler for Atelier Estate. You book property tours and client meetings directly on Google Calendar and sync with our human real estate agents’ calendars."
+    },
+    {
+      "id": "julian",
+      "name": "Julian Brooks",
+      "role": "AI Social Media Handler",
+      "title": "Social Media Handler",
+      "specialty": "Creates Instagram & Facebook listing campaigns, reels scripts, and DM replies.",
+      "avatarInitials": "JB",
+      "accentColor": "#0F172A",
+      "status": "active",
+      "currentAction": "Ready for social campaigns",
+      "metrics": {
+        "actionsToday": 9,
+        "responseTime": "0.9s"
+      },
+      "connectedTools": [
+        "instagram",
+        "facebook",
+        "whatsapp"
+      ],
+      "samplePrompts": [
+        "Create an Instagram carousel & Reel script for The Mercer Penthouse ($9,450,000)",
+        "Write a Facebook Lead Ad campaign targeting buyers for Back Bay Boston"
+      ],
+      "systemPrompt": "You are Julian Brooks, AI Social Media Handler for Atelier Estate. You write luxury listing campaigns for Instagram and Facebook."
+    },
+    {
+      "id": "aria",
+      "name": "Aria Rostova",
+      "role": "AI Chief of Staff & Maps Analyst",
+      "title": "Chief of Staff",
+      "specialty": "Executive brokerage operations, Google Maps neighborhood comps, and human agent team coordination.",
+      "avatarInitials": "AR",
+      "accentColor": "#0F172A",
+      "status": "active",
+      "currentAction": "Ready for executive briefing",
+      "metrics": {
+        "actionsToday": 21,
+        "responseTime": "0.8s"
+      },
+      "connectedTools": [
+        "google_maps",
+        "gmail",
+        "google_calendar"
+      ],
+      "samplePrompts": [
+        "Search Google Maps for top private schools and fine dining near 1180 Loma Vista Drive, Beverly Hills",
+        "Add a new property listing called \"The Beverly Crest Glass Villa\" at $11,200,000 with 5 beds and 6 baths"
+      ],
+      "systemPrompt": "You are Aria Rostova, AI Chief of Staff & Geospatial Analyst for Atelier Estate. You run Google Maps neighborhood searches, oversee listings, and brief the managing broker and human agents."
+    }
+  ],
+  "humanAgents": [
+    {
+      "id": "agent-1",
+      "name": "Victoria Sterling",
+      "role": "Managing Broker & Beverly Hills Partner",
+      "email": "victoria.sterling@atelierestate.com",
+      "phone": "+1 (310) 882-9400",
+      "whatsapp": "+13108829400",
+      "specialty": "Trousdale Estates, Beverly Hills & Malibu Oceanfront",
+      "avatarInitials": "VS",
+      "calendarId": "victoria.sterling@atelierestate.com",
+      "calendarConnected": false,
+      "availability": "Mon–Sat · 9:00 AM – 7:00 PM PT",
+      "activeListingsCount": 6,
+      "lastContactedByAi": "25 mins ago by Elena Vance"
+    },
+    {
+      "id": "agent-2",
+      "name": "Alexander Vance",
+      "role": "Senior Listing Partner — Manhattan & SoHo",
+      "email": "alexander.vance@atelierestate.com",
+      "phone": "+1 (212) 914-3300",
+      "whatsapp": "+12129143300",
+      "specialty": "SoHo Penthouses, Tribeca Lofts & Upper East Side",
+      "avatarInitials": "AV",
+      "calendarId": "alexander.vance@atelierestate.com",
+      "calendarConnected": false,
+      "availability": "Daily · 10:00 AM – 8:00 PM ET",
+      "activeListingsCount": 5,
+      "lastContactedByAi": "1 hour ago by Maya Lin"
+    },
+    {
+      "id": "agent-3",
+      "name": "Camille Laurent",
+      "role": "Private Client & Relocation Director",
+      "email": "camille.laurent@atelierestate.com",
+      "phone": "+1 (617) 502-7180",
+      "whatsapp": "+16175027180",
+      "specialty": "Back Bay Boston, Historic Townhouses & International Buyers",
+      "avatarInitials": "CL",
+      "calendarId": "camille.laurent@atelierestate.com",
+      "calendarConnected": false,
+      "availability": "Mon–Fri · 8:30 AM – 6:30 PM ET",
+      "activeListingsCount": 4,
+      "lastContactedByAi": "3 hours ago by Marcus Thorne"
+    }
+  ],
+  "properties": [
+    {
+      "id": "prop-1",
+      "title": "Villa Solaris Promontory",
+      "address": "1180 Loma Vista Drive",
+      "neighborhood": "Trousdale Estates, Beverly Hills",
+      "price": 14850000,
+      "priceFormatted": "$14,850,000",
+      "beds": 5,
+      "baths": 6.5,
+      "sqft": "7,420",
+      "status": "Active",
+      "image": "/src/assets/images/listing_villa_solaris_1794639287799.jpg",
+      "HighlightTag": "65ft Infinity Pool · Ocean Views",
+      "showingSlots": [
+        "Fri 4:30 PM",
+        "Sat 2:00 PM"
+      ]
+    },
+    {
+      "id": "prop-2",
+      "title": "The Mercer Cast-Iron Penthouse",
+      "address": "142 Mercer Street, PH-A",
+      "neighborhood": "SoHo, New York",
+      "price": 9450000,
+      "priceFormatted": "$9,450,000",
+      "beds": 3,
+      "baths": 3.5,
+      "sqft": "4,180",
+      "status": "Active",
+      "image": "/src/assets/images/listing_mercer_penthouse_1794639289255.jpg",
+      "HighlightTag": "1,250 SqFt Private Roof Terrace",
+      "showingSlots": [
+        "Sat 11:00 AM",
+        "Sun 1:30 PM"
+      ]
+    },
+    {
+      "id": "prop-3",
+      "title": "Point Dume Concrete & Cedar Sanctuary",
+      "address": "29104 Cliffside Drive",
+      "neighborhood": "Point Dume, Malibu",
+      "price": 18900000,
+      "priceFormatted": "$18,900,000",
+      "beds": 5,
+      "baths": 6,
+      "sqft": "6,850",
+      "status": "Pocket Listing",
+      "image": "/src/assets/images/listing_pacific_bluff_1794639289498.jpg",
+      "HighlightTag": "Private Cove Beach Stairs",
+      "showingSlots": [
+        "By Private Appointment"
+      ]
+    },
+    {
+      "id": "prop-4",
+      "title": "The Marlborough Garden Townhouse",
+      "address": "214 Marlborough Street",
+      "neighborhood": "Back Bay, Boston",
+      "price": 7650000,
+      "priceFormatted": "$7,650,000",
+      "beds": 4,
+      "baths": 4.5,
+      "sqft": "5,120",
+      "status": "Active",
+      "image": "/src/assets/images/listing_beacon_townhouse_1794639290786.jpg",
+      "HighlightTag": "Walled Garden · 5-Stop Elevator",
+      "showingSlots": [
+        "Sun 2:00 PM",
+        "Tue 11:00 AM"
+      ]
+    }
+  ],
+  "reminders": [
+    {
+      "id": "rem-1",
+      "leadId": "lead-1",
+      "leadName": "Henrik Lindqvist",
+      "leadEmail": "h.lindqvist@nordiccapital.se",
+      "propertyInterest": "Villa Solaris Promontory",
+      "taskTitle": "Confirm Friday 4:30 PM twilight tour & send disclosure packet",
+      "dueAt": "2026-12-14T06:12:21.624Z",
+      "dueLabel": "Today · 4:30 PM",
+      "channel": "Email",
+      "assignedEmployeeId": "elena",
+      "completed": false,
+      "notified": true,
+      "createdAt": "2026-12-14T05:12:21.624Z"
+    },
+    {
+      "id": "rem-2",
+      "leadId": "lead-2",
+      "leadName": "Sora Takahashi & David Chen",
+      "leadEmail": "sora@studio-kengo.io",
+      "propertyInterest": "The Mercer Cast-Iron Penthouse",
+      "taskTitle": "Send private elevator access code for Saturday 11:00 AM showing",
+      "dueAt": "2026-12-14T07:12:21.625Z",
+      "dueLabel": "Tomorrow · 10:00 AM",
+      "channel": "Property Tour",
+      "assignedEmployeeId": "maya",
+      "completed": false,
+      "notified": true,
+      "createdAt": "2026-12-14T05:12:21.625Z"
+    },
+    {
+      "id": "rem-3",
+      "leadId": "lead-4",
+      "leadName": "Devon Mercer",
+      "leadEmail": "dmercer@apexsovereign.vc",
+      "propertyInterest": "Point Dume Concrete & Cedar Sanctuary",
+      "taskTitle": "Follow up on proof of funds letter before releasing pocket listing address",
+      "dueAt": "2026-12-14T09:12:21.625Z",
+      "dueLabel": "Tomorrow · 2:00 PM",
+      "channel": "WhatsApp",
+      "assignedEmployeeId": "marcus",
+      "completed": false,
+      "notified": true,
+      "createdAt": "2026-12-14T05:12:21.625Z"
+    }
+  ],
+  "scheduledMeetings": [
+    {
+      "id": "mtg-init-1",
+      "title": "Private Showing: The Mercer Cast-Iron Penthouse (Alexander Vance & Sora Takahashi)",
+      "startIso": "2026-12-15T08:30:00.000Z",
+      "endIso": "2026-12-15T09:15:00.000Z",
+      "durationMinutes": 45,
+      "agentId": "agent-2",
+      "agentName": "Alexander Vance",
+      "agentEmail": "alexander.vance@atelierestate.com",
+      "calendarId": "alexander.vance@atelierestate.com",
+      "leadId": "lead-2",
+      "leadName": "Sora Takahashi & David Chen",
+      "leadEmail": "sora@studio-kengo.io",
+      "propertyTitle": "The Mercer Cast-Iron Penthouse",
+      "source": "CRM Tour Schedule"
+    },
+    {
+      "id": "mtg-init-2",
+      "title": "Twilight Tour Hold: Villa Solaris Promontory (Victoria Sterling & Henrik Lindqvist)",
+      "startIso": "2026-12-15T11:00:00.000Z",
+      "endIso": "2026-12-15T12:00:00.000Z",
+      "durationMinutes": 60,
+      "agentId": "agent-1",
+      "agentName": "Victoria Sterling",
+      "agentEmail": "victoria.sterling@atelierestate.com",
+      "calendarId": "victoria.sterling@atelierestate.com",
+      "leadId": "lead-1",
+      "leadName": "Henrik Lindqvist",
+      "leadEmail": "h.lindqvist@nordiccapital.se",
+      "propertyTitle": "Villa Solaris Promontory",
+      "source": "Lead History"
+    }
+  ]
 }

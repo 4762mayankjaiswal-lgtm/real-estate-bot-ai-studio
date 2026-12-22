@@ -156,52 +156,52 @@ export const LeadsDashboardTab: React.FC<LeadsDashboardProps> = ({
     <div className="max-w-6xl mx-auto space-y-6">
       {/* Top KPI Summary Row */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
-          <div className="text-xs font-medium text-slate-500">
+        <div className="bg-white p-4 rounded-xl border border-zinc-200/80">
+          <div className="text-[11px] uppercase tracking-wider text-zinc-400">
             Total Active Leads
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+          <div className="text-2xl font-semibold text-zinc-950 mt-1.5 tabular-nums font-mono">
             {leads.length}
           </div>
-          <div className="text-[11px] text-emerald-600 font-medium mt-1">
+          <div className="text-[11px] text-emerald-700 font-medium mt-1">
             Live CRM Database
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
-          <div className="text-xs font-medium text-slate-500">
-            Avg AI Qualification Score
+        <div className="bg-white p-4 rounded-xl border border-zinc-200/80">
+          <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+            Avg AI Qualification
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+          <div className="text-2xl font-semibold text-zinc-950 mt-1.5 tabular-nums font-mono">
             {avgScore}/100
           </div>
-          <div className="text-[11px] text-blue-600 font-medium mt-1">
+          <div className="text-[11px] text-zinc-500 font-medium mt-1">
             High-Intent Buyer Pool
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
-          <div className="text-xs font-medium text-slate-500">
+        <div className="bg-white p-4 rounded-xl border border-zinc-200/80">
+          <div className="text-[11px] uppercase tracking-wider text-zinc-400">
             Scheduled Reminders
           </div>
-          <div className="text-2xl font-bold text-amber-600 mt-1 tabular-nums">
+          <div className="text-2xl font-semibold text-amber-700 mt-1.5 tabular-nums font-mono">
             {pendingRemindersCount}
           </div>
-          <div className="text-[11px] text-slate-500 font-medium mt-1">
+          <div className="text-[11px] text-zinc-500 font-medium mt-1">
             Pending Follow-Up Tasks
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
-          <div className="text-xs font-medium text-slate-500">
-            Tours & Closed Deals
+        <div className="bg-white p-4 rounded-xl border border-zinc-200/80">
+          <div className="text-[11px] uppercase tracking-wider text-zinc-400">
+            Tours &amp; Closed Deals
           </div>
-          <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
+          <div className="text-2xl font-semibold text-emerald-700 mt-1.5 tabular-nums font-mono">
             {statusCounts['Tour Scheduled'] +
               statusCounts['Offer Submitted'] +
               statusCounts['Closed Property']}
           </div>
-          <div className="text-[11px] text-slate-500 mt-1">
+          <div className="text-[11px] text-zinc-500 mt-1 tabular-nums">
             {statusCounts['Tour Scheduled']} Tours ·{' '}
             {statusCounts['Offer Submitted']} Offers ·{' '}
             {statusCounts['Closed Property']} Closed
@@ -210,20 +210,20 @@ export const LeadsDashboardTab: React.FC<LeadsDashboardProps> = ({
       </div>
 
       {/* Follow-Up Reminders & Scheduled Notifications Panel on Dashboard */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-600 flex items-center justify-center">
+      <div className="bg-white rounded-xl border border-zinc-200/80 overflow-hidden">
+        <div className="px-5 py-4 border-b border-zinc-200/80 bg-[#FAF9F7] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-zinc-950 text-white flex items-center justify-center shrink-0">
               <BellRing className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <span>Follow-Up Reminders & Scheduled Notifications</span>
-                <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-mono font-bold">
-                  {pendingRemindersCount} Pending
+              <h3 className="text-sm font-semibold text-zinc-950 flex items-center gap-2">
+                <span>Follow-Up Reminders &amp; Scheduled Notifications</span>
+                <span className="text-xs font-mono font-medium text-amber-700 tabular-nums">
+                  · {pendingRemindersCount} Pending
                 </span>
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-zinc-500">
                 Click &ldquo;Remind&rdquo; on any client row in the CRM table below to schedule a follow-up task notification.
               </p>
             </div>
@@ -232,17 +232,17 @@ export const LeadsDashboardTab: React.FC<LeadsDashboardProps> = ({
           {onOpenScheduleReminder && (
             <button
               onClick={() => onOpenScheduleReminder(leads[0])}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Schedule Follow-Up Reminder
+              Schedule Reminder
             </button>
           )}
         </div>
 
-        <div className="divide-y divide-slate-200">
+        <div className="divide-y divide-zinc-100">
           {reminders.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
+            <div className="p-8 text-center text-xs text-zinc-500">
               No follow-up reminders scheduled yet. Click the{' '}
               <strong>Remind</strong> button on any lead row in the CRM table to schedule a follow-up task.
             </div>
@@ -251,7 +251,7 @@ export const LeadsDashboardTab: React.FC<LeadsDashboardProps> = ({
               <div
                 key={rem.id}
                 className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
-                  rem.completed ? 'bg-slate-50/60 opacity-65' : 'hover:bg-slate-50/80'
+                  rem.completed ? 'bg-zinc-50/60 opacity-65' : 'hover:bg-[#FAF9F7]/70'
                 }`}
               >
                 <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -334,14 +334,14 @@ export const LeadsDashboardTab: React.FC<LeadsDashboardProps> = ({
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Chart 1: Lead Qualification Scores */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+        <div className="bg-white p-5 rounded-xl border border-zinc-200/80">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Award className="w-4 h-4 text-amber-500" />
+              <h3 className="text-sm font-semibold text-zinc-950 flex items-center gap-2">
+                <Award className="w-4 h-4 text-zinc-500" />
                 Lead Qualification Scores by Client
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-zinc-500">
                 AI-evaluated buyer readiness score (0–100) across your active CRM leads
               </p>
             </div>
@@ -394,15 +394,15 @@ export const LeadsDashboardTab: React.FC<LeadsDashboardProps> = ({
         </div>
 
         {/* Chart 2: Lead Status Distribution Over Time */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+        <div className="bg-white p-5 rounded-xl border border-zinc-200/80">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-600" />
+              <h3 className="text-sm font-semibold text-zinc-950 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-700" />
                 Lead Status Distribution Over Time
               </h3>
-              <p className="text-xs text-slate-500">
-                Progression from Inbound Inquiries to Tour Scheduled, Offer Submitted & Closed Property
+              <p className="text-xs text-zinc-500">
+                Progression from Inbound Inquiries to Tour Scheduled, Offer Submitted &amp; Closed Property
               </p>
             </div>
           </div>
@@ -1073,76 +1073,78 @@ export const BrokeragePerformanceView: React.FC<
   }, [properties, leads]);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-slate-50/50 overflow-y-auto">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#FAF9F7] overflow-y-auto">
       {/* Header */}
-      <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-white shrink-0">
+      <div className="px-6 sm:px-8 py-5 border-b border-zinc-200/80 flex flex-wrap items-end justify-between gap-4 bg-white shrink-0">
         <div>
-          <h2 className="text-base font-bold text-slate-900">
-            Brokerage Performance & Pipeline Analytics
+          <div className="text-[11px] uppercase tracking-[0.14em] text-zinc-400">
+            Executive Telemetry
+          </div>
+          <h2 className="font-serif text-2xl font-medium tracking-tight text-zinc-950 mt-0.5">
+            Brokerage Performance &amp; Pipeline Analytics
           </h2>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-zinc-500 mt-1">
             Real-time visualization of Leads Qualified, Tours Booked, and Sales Pipeline Value across your AI Employees.
           </p>
         </div>
-        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
-          <TrendingUp className="w-3.5 h-3.5" />
-          Live CRM & Listing Telemetry
+        <div className="text-xs font-medium text-emerald-700">
+          · Live CRM &amp; Listing Feed
         </div>
       </div>
 
-      <div className="p-6 max-w-6xl mx-auto w-full space-y-6">
+      <div className="p-6 sm:px-8 max-w-6xl mx-auto w-full space-y-6">
         {/* Top Metrics Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs flex items-center justify-between">
+          <div className="bg-white p-5 rounded-xl border border-zinc-200/80 flex items-center justify-between">
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-400">
                 Leads Qualified
               </div>
-              <div className="text-3xl font-bold text-slate-900 mt-1 tabular-nums">
+              <div className="text-3xl font-semibold text-zinc-950 mt-1.5 tabular-nums font-mono">
                 {qualifiedLeadsCount}{' '}
-                <span className="text-sm font-normal text-slate-500">
+                <span className="text-sm font-sans font-normal text-zinc-500">
                   / {leads.length} total
                 </span>
               </div>
-              <div className="text-xs text-emerald-600 font-medium mt-1">
-                Screened via AI Chat & Live Voice Calls
+              <div className="text-xs text-emerald-700 font-medium mt-1">
+                Screened via AI Chat &amp; Voice Calls
               </div>
             </div>
-            <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-lg bg-[#FAF9F7] border border-zinc-200/80 text-zinc-700 flex items-center justify-center shrink-0">
               <Users className="w-5 h-5" />
             </div>
           </div>
 
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs flex items-center justify-between">
+          <div className="bg-white p-5 rounded-xl border border-zinc-200/80 flex items-center justify-between">
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-400">
                 Tours Booked
               </div>
-              <div className="text-3xl font-bold text-slate-900 mt-1 tabular-nums">
+              <div className="text-3xl font-semibold text-zinc-950 mt-1.5 tabular-nums font-mono">
                 {toursBookedCount}
               </div>
-              <div className="text-xs text-emerald-600 font-medium mt-1">
-                Active Showing Slots & Scheduled Tours
+              <div className="text-xs text-emerald-700 font-medium mt-1">
+                Active Showing Slots &amp; Tours
               </div>
             </div>
-            <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-lg bg-[#FAF9F7] border border-zinc-200/80 text-zinc-700 flex items-center justify-center shrink-0">
               <CalendarCheck className="w-5 h-5" />
             </div>
           </div>
 
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs flex items-center justify-between">
+          <div className="bg-white p-5 rounded-xl border border-zinc-200/80 flex items-center justify-between">
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-400">
                 Sales Pipeline Value
               </div>
-              <div className="text-3xl font-bold text-slate-900 mt-1 tabular-nums">
+              <div className="text-3xl font-semibold text-zinc-950 mt-1.5 tabular-nums font-mono">
                 ${totalPipelineMillions}M
               </div>
-              <div className="text-xs text-amber-600 font-medium mt-1">
-                Across {properties.length} Active Portfolio Listings
+              <div className="text-xs text-zinc-500 font-medium mt-1 tabular-nums">
+                Across {properties.length} Active Listings
               </div>
             </div>
-            <div className="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-lg bg-[#FAF9F7] border border-zinc-200/80 text-zinc-700 flex items-center justify-center shrink-0">
               <DollarSign className="w-5 h-5" />
             </div>
           </div>
@@ -1151,12 +1153,12 @@ export const BrokeragePerformanceView: React.FC<
         {/* Main Charts Row: Line Chart + Bar Chart */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Recharts Line Chart */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="bg-white p-5 rounded-xl border border-zinc-200/80">
             <div className="mb-4">
-              <h3 className="text-sm font-bold text-slate-900">
-                Leads Qualified, Tours Booked & Pipeline Growth (Line Chart)
+              <h3 className="text-sm font-semibold text-zinc-950">
+                Leads Qualified, Tours Booked &amp; Pipeline Growth
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-zinc-500">
                 6-month velocity tracking qualified buyers, showing tours, and pipeline value ($M)
               </p>
             </div>
@@ -1207,12 +1209,12 @@ export const BrokeragePerformanceView: React.FC<
           </div>
 
           {/* Recharts Bar Chart */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="bg-white p-5 rounded-xl border border-zinc-200/80">
             <div className="mb-4">
-              <h3 className="text-sm font-bold text-slate-900">
-                Sales Pipeline Value ($M) & Tours by Listing (Bar Chart)
+              <h3 className="text-sm font-semibold text-zinc-950">
+                Sales Pipeline Value ($M) &amp; Tours by Listing
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-zinc-500">
                 Breakdown of listing valuation ($M), qualified leads, and tours per property
               </p>
             </div>
@@ -1258,27 +1260,27 @@ export const BrokeragePerformanceView: React.FC<
         </div>
 
         {/* AI Employee Productivity Breakdown */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
-          <h3 className="text-sm font-bold text-slate-900 mb-3">
+        <div className="bg-white p-5 rounded-xl border border-zinc-200/80">
+          <h3 className="text-sm font-semibold text-zinc-950 mb-3">
             AI Employee Desk Activity
           </h3>
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             {employees.map((emp) => (
               <div
                 key={emp.id}
-                className="p-3 rounded-xl bg-slate-50 border border-slate-200/80"
+                className="p-3 rounded-lg bg-[#FAF9F7] border border-zinc-200/70"
               >
-                <div className="text-xs font-bold text-slate-900 truncate">
+                <div className="text-xs font-semibold text-zinc-950 truncate">
                   {emp.name}
                 </div>
-                <div className="text-[11px] text-slate-500 truncate">
+                <div className="text-[11px] text-zinc-500 truncate">
                   {emp.title}
                 </div>
                 <div className="mt-2 flex items-baseline justify-between">
-                  <span className="text-base font-bold text-slate-900 tabular-nums">
+                  <span className="text-base font-semibold font-mono text-zinc-950 tabular-nums">
                     {emp.metrics.actionsToday}
                   </span>
-                  <span className="text-[10px] text-emerald-600 font-medium">
+                  <span className="text-[10px] text-emerald-700 font-medium">
                     ops today
                   </span>
                 </div>

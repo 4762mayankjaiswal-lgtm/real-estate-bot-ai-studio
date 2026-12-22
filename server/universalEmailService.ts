@@ -363,7 +363,7 @@ export async function fetchUniversalInboxMessages(
 ): Promise<{ messages: UniversalInboxMessage[]; messagesTotal: number }> {
   await assertSafeMailHost(config.imapHost, config.imapPort, 'imap');
 
-  const limit = Math.min(Math.max(Number(options?.limit) || 12, 1), 20);
+  const limit = Math.min(Math.max(Number(options?.limit) || 25, 1), 50);
   const query = String(options?.query || '').trim();
 
   const imap = createImapClient(config);

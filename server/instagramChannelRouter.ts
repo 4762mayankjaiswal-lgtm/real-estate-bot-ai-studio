@@ -13,6 +13,16 @@ import {
   unregisterTenantChannelRoutes,
 } from './tenantStore';
 import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter';
+import {
+  getNangoSecretKey,
+  disconnectTenantNangoByProvider,
+  getTenantNangoInstagramConnection,
+  getTenantNangoFacebookConnection,
+  fetchInstagramInboxViaNangoProxy,
+  fetchInstagramMediaViaNangoProxy,
+  sendInstagramDmViaNangoProxy,
+  replyInstagramCommentViaNangoProxy,
+} from './nangoRouter';
 
 const GRAPH_VERSION = 'v21.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
@@ -191,7 +201,18 @@ export function registerInstagramChannelRoutes(
     const hasToken = Boolean(
       getTenantSecretPlain(tenant.tenantId, 'INSTAGRAM_ACCESS_TOKEN')
     );
-    const connected = Boolean(cfg.verified && cfg.accountHandle && hasToken);
+    const directConnected = Boolean(cfg.verified && cfg.accountHandle && hasToken);
+
+    const nangoConns: any[] = Array.isArray(vault.configs?.nango_connections?.accounts)
+      ? vault.configs.nango_connections.accounts
+      : [];
+    const nangoIgConn =
+      (vault.configs?.nango_instagram?.verified ? vault.configs.nango_instagram : null) ||
+      nangoConns.find((c: any) =>
+        `${c.providerConfigKey || ''} ${c.provider || ''}`.toLowerCase().includes('instagram')
+      );
+    const nangoConnected = Boolean(nangoIgConn);
+    const connected = directConnected || nangoConnected;
 
     const metaAppId = String(
       getTenantSecretPlain('admin_default', 'META_APP_ID') ||
@@ -208,11 +229,28 @@ export function registerInstagramChannelRoutes(
     res.json({
       ok: true,
       connected,
-      accountHandle: connected ? String(cfg.accountHandle || '') : '',
-      igAccountId: connected ? String(cfg.metaAssetId || '') : '',
-      pageId: connected ? String(cfg.metaPageId || '') : '',
-      authMethod: connected ? String(cfg.authMethod || 'direct_token') : null,
-      verifiedDetail: connected ? String(cfg.verifiedDetail || '') : '',
+      accountHandle: directConnected
+        ? String(cfg.accountHandle || '')
+        : nangoConnected
+        ? String(nangoIgConn?.accountHandle || 'Instagram')
+        : '',
+      igAccountId: directConnected
+        ? String(cfg.metaAssetId || '')
+        : nangoConnected
+        ? String(nangoIgConn?.connectionId || '')
+        : '',
+      pageId: directConnected ? String(cfg.metaPageId || '') : '',
+      authMethod: directConnected
+        ? String(cfg.authMethod || 'direct_token')
+        : nangoConnected
+        ? 'nango'
+        : null,
+      verifiedDetail: directConnected
+        ? String(cfg.verifiedDetail || '')
+        : nangoConnected
+        ? String(nangoIgConn?.verifiedDetail || 'Connected via Nango')
+        : '',
+      nangoConfigured: Boolean(getNangoSecretKey()),
       metaOAuthConfigured: Boolean(metaAppId && metaAppSecret),
       callbackUrl: `${baseUrl}/api/oauth/meta/callback`,
       webhookUrl: `${baseUrl}/api/meta/webhook`,
@@ -445,6 +483,25 @@ export function registerInstagramChannelRoutes(
       const tenant = resolveRequestTenant(req);
       const creds = getTenantInstagramCredentials(tenant.tenantId);
       if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoInstagramConnection(tenant.tenantId) ||
+            getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_instagram?.verified
+        );
+        if (hasNango) {
+          const nangoInbox = await fetchInstagramInboxViaNangoProxy(tenant.tenantId);
+          if (!nangoInbox.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoInbox.error || 'Could not load Instagram DMs via Nango.',
+            });
+          }
+          return res.json({
+            ok: true,
+            conversations: nangoInbox.conversations,
+            connectedViaNango: true,
+          });
+        }
         return res.status(400).json({
           ok: false,
           error: 'Connect an Instagram Business account first.',
@@ -527,6 +584,25 @@ export function registerInstagramChannelRoutes(
       const tenant = resolveRequestTenant(req);
       const creds = getTenantInstagramCredentials(tenant.tenantId);
       if (!creds || !creds.igAccountId) {
+        const hasNango = Boolean(
+          getTenantNangoInstagramConnection(tenant.tenantId) ||
+            getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_instagram?.verified
+        );
+        if (hasNango) {
+          const nangoMedia = await fetchInstagramMediaViaNangoProxy(tenant.tenantId);
+          if (!nangoMedia.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoMedia.error || 'Could not load Instagram posts via Nango.',
+            });
+          }
+          return res.json({
+            ok: true,
+            media: nangoMedia.media,
+            connectedViaNango: true,
+          });
+        }
         return res.status(400).json({
           ok: false,
           error: 'Connect an Instagram Business account first.',
@@ -793,13 +869,6 @@ export function registerInstagramChannelRoutes(
     try {
       const tenant = resolveRequestTenant(req);
       const creds = getTenantInstagramCredentials(tenant.tenantId);
-      if (!creds) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Connect an Instagram Business account first.',
-        });
-      }
-
       const recipientId = sanitizeText(req.body?.recipientId, 80);
       const recipientLabel =
         sanitizeText(req.body?.recipientLabel, 100) || recipientId;
@@ -809,6 +878,39 @@ export function registerInstagramChannelRoutes(
         return res.status(400).json({
           ok: false,
           error: 'Select a DM recipient and enter a message.',
+        });
+      }
+
+      if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoInstagramConnection(tenant.tenantId) ||
+            getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_instagram?.verified
+        );
+        if (hasNango) {
+          const nangoSend = await sendInstagramDmViaNangoProxy(tenant.tenantId, {
+            recipientId,
+            message: messageText,
+          });
+          if (!nangoSend.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoSend.error || 'Could not send Instagram DM via Nango.',
+            });
+          }
+          const messageId = String(nangoSend.messageId || `ig_dm_${Date.now()}`);
+          appendInstagramActivity(tenant.tenantId, {
+            id: messageId,
+            type: 'dm_outbound',
+            recipient: recipientLabel,
+            body: messageText,
+            timestamp: new Date().toISOString(),
+          });
+          return res.json({ ok: true, messageId, recipient: recipientLabel });
+        }
+        return res.status(400).json({
+          ok: false,
+          error: 'Connect an Instagram Business account first.',
         });
       }
 
@@ -860,13 +962,6 @@ export function registerInstagramChannelRoutes(
     try {
       const tenant = resolveRequestTenant(req);
       const creds = getTenantInstagramCredentials(tenant.tenantId);
-      if (!creds) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Connect an Instagram Business account first.',
-        });
-      }
-
       const commentId = sanitizeText(req.body?.commentId, 80);
       const recipientLabel =
         sanitizeText(req.body?.recipientLabel, 100) || 'Commenter';
@@ -876,6 +971,39 @@ export function registerInstagramChannelRoutes(
         return res.status(400).json({
           ok: false,
           error: 'Select a comment and enter a reply message.',
+        });
+      }
+
+      if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoInstagramConnection(tenant.tenantId) ||
+            getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_instagram?.verified
+        );
+        if (hasNango) {
+          const nangoReply = await replyInstagramCommentViaNangoProxy(tenant.tenantId, {
+            commentId,
+            message: messageText,
+          });
+          if (!nangoReply.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoReply.error || 'Could not post Instagram comment reply via Nango.',
+            });
+          }
+          const replyId = String(nangoReply.replyId || `ig_reply_${Date.now()}`);
+          appendInstagramActivity(tenant.tenantId, {
+            id: replyId,
+            type: 'comment_reply',
+            recipient: recipientLabel,
+            body: messageText,
+            timestamp: new Date().toISOString(),
+          });
+          return res.json({ ok: true, replyId, recipient: recipientLabel });
+        }
+        return res.status(400).json({
+          ok: false,
+          error: 'Connect an Instagram Business account first.',
         });
       }
 
@@ -918,7 +1046,7 @@ export function registerInstagramChannelRoutes(
   });
 
   // 10. Disconnect Instagram Account for Current Tenant
-  app.post('/api/instagram/disconnect', (req: Request, res: Response) => {
+  app.post('/api/instagram/disconnect', async (req: Request, res: Response) => {
     const tenant = resolveRequestTenant(req);
     setTenantSecretPlain(tenant.tenantId, 'INSTAGRAM_ACCESS_TOKEN', '');
     setTenantSecretPlain(tenant.tenantId, 'INSTAGRAM_ACCOUNT_ID', '');
@@ -928,6 +1056,7 @@ export function registerInstagramChannelRoutes(
     }
     saveTenantVault(tenant.tenantId, vault);
     unregisterTenantChannelRoutes(tenant.tenantId, 'instagram');
+    await disconnectTenantNangoByProvider(tenant.tenantId, 'instagram').catch(() => {});
 
     res.json({ ok: true, connected: false });
   });

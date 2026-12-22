@@ -1,10 +1,12 @@
 {
   "tenantId": "tenant_28e5f4bd1da225",
-  "updatedAt": "2026-12-13T18:33:53.430Z",
+  "updatedAt": "2026-12-21T17:53:42.075Z",
   "llmProvider": "gemini",
   "llmModel": "gemini-2.5-flash",
   "llmBaseUrl": "",
-  "secrets": {},
+  "secrets": {
+    "VOICE_TRIGGER_SECRET": "dd966d63cc1642338f22e379:d99e1d9046aeb48258bf42e966b6a31b:e955071c1957b78c6de972e45041d28d3a9a1fad33efef5fcada8eb6dfc99ea7ed71e13ed5b921866db3c078a148"
+  },
   "configs": {
     "lead_form": {
       "token": "lf_6cf6a6562bdb89b75255c6aa",
@@ -29,6 +31,465 @@
         }
       ],
       "verified": false
+    },
+    "nango_connections": {
+      "accounts": [
+        {
+          "connectionId": "6aa4e349-edb7-40bf-ae22-f04f91fe4ecd",
+          "providerConfigKey": "google-mail",
+          "provider": "google-mail",
+          "accountHandle": "4762mayankecom@gmail.com",
+          "displayName": "Temporary Workspace",
+          "email": "4762mayankecom@gmail.com",
+          "connectedAt": "2026-12-18T10:16:54.624Z",
+          "endUserId": "tenant_28e5f4bd1da225",
+          "status": "CONNECTED"
+        },
+        {
+          "connectionId": "37a3815c-9002-46ed-a128-0ee5f597c43c",
+          "providerConfigKey": "google-mail",
+          "provider": "google-mail",
+          "accountHandle": "4762mayankecom@gmail.com",
+          "displayName": "Temporary Workspace",
+          "email": "4762mayankecom@gmail.com",
+          "connectedAt": "2026-12-18T10:16:54.624Z",
+          "endUserId": "tenant_28e5f4bd1da225",
+          "status": "CONNECTED"
+        }
+      ],
+      "updatedAt": "2026-12-18T10:18:18.798Z"
+    },
+    "nango_email": {
+      "verified": true,
+      "connectionId": "6aa4e349-edb7-40bf-ae22-f04f91fe4ecd",
+      "providerConfigKey": "google-mail",
+      "accountHandle": "4762mayankecom@gmail.com",
+      "verifiedDetail": "Connected via Nango (google-mail)",
+      "updatedAt": "2026-12-21T17:53:42.075Z"
+    },
+    "autopilot": {
+      "enabled": true,
+      "autoReplyEmail": true,
+      "autoReplyInstagram": true,
+      "autoReplyFacebook": true,
+      "autoCaptureBookings": true,
+      "activatedAt": "2026-12-18T14:10:40.537Z",
+      "lastSyncedAt": "2026-12-21T17:53:38.018Z",
+      "seenIds": [
+        "email:1a2897673fc8d8ed",
+        "email:1a289734e90be684",
+        "email:1a2897284f986fd4",
+        "email:1a2895f8b3bc1b81",
+        "email:1a2894520d3ee138",
+        "email:1a2889cffb44f36f",
+        "email:1a288426489df75d",
+        "email:1a287d325d02e4f4",
+        "email:1a287d02ffb701e9",
+        "email:1a287524ae559b6a",
+        "email:1a2897e5fcd01399",
+        "email:1a286a96701a636c",
+        "email:1a28690c32fc2cb3",
+        "email:1a2867d154c952ec",
+        "email:1a285f33cdb537d2",
+        "email:1a28562e9a927115",
+        "email:1a2852482630521c",
+        "email:1a284d8898846d04",
+        "email:1a284be31582fb24",
+        "email:1a284aee761462a4",
+        "email:1a284a28c352dbee",
+        "email:1a2848df43b9a721",
+        "email:1a284580cc769f91",
+        "email:1a283ea33d7d3ba8",
+        "email:1a283ccc2b85ce49",
+        "email:1a289840db415251",
+        "email:1a298ad9b377b5b5",
+        "email:1a2987d5cd9badf6",
+        "email:1a29843978fda943",
+        "email:1a298369ecb623ec",
+        "email:1a297b97efa5e6f0",
+        "email:1a2974cf18f7f4c8",
+        "email:1a297464b637e43c",
+        "email:1a296ded5bf257b9",
+        "email:1a296a46564bc806",
+        "email:1a29627ef2081006",
+        "email:1a295dfee5c5b345",
+        "email:1a29532fe38658f2",
+        "email:1a29488810c1b73e",
+        "email:1a2947058ea81031",
+        "email:1a29403b140c2c51",
+        "email:1a293cc00f3fd275",
+        "email:1a293b46b488a436",
+        "email:1a29388d537152e2",
+        "email:1a29340605b9605b",
+        "email:1a292cf224160413",
+        "email:1a29237cb8c761e2",
+        "email:1a2921fec8121c91",
+        "email:1a2921daad27e0a0",
+        "email:1a291823bdfc83b6",
+        "email:1a2910eff18dc075",
+        "email:1a2990d9ac2c12bd",
+        "email:1a29981b91dd4f57",
+        "email:1a2997712986be8d",
+        "email:1a2992d8c2075569",
+        "email:1a299271a8105574",
+        "email:1a2991fc34dd600e"
+      ],
+      "repliedIds": [
+        "email:1a2897673fc8d8ed",
+        "email:1a2897e5fcd01399",
+        "email:1a28690c32fc2cb3",
+        "email:1a2867d154c952ec",
+        "email:1a28562e9a927115",
+        "email:1a284d8898846d04",
+        "email:1a284a28c352dbee",
+        "email:1a2848df43b9a721",
+        "email:1a284aee761462a4",
+        "email:1a2974cf18f7f4c8",
+        "email:1a297464b637e43c",
+        "email:1a296ded5bf257b9",
+        "email:1a29403b140c2c51",
+        "email:1a293b46b488a436",
+        "email:1a299271a8105574",
+        "email:1a2992d8c2075569"
+      ],
+      "seededChannels": {
+        "email": true,
+        "calendars": true
+      },
+      "senderCooldowns": {
+        "email:4762mayankj@gmail.com": 1797602783654,
+        "email:me@juliangoldie.com": 1797874846032,
+        "email:welcome@supabase.com": 1797603457284,
+        "email:ship@info.vercel.com": 1797603459771,
+        "email:email@email.etsy.com": 1797864132624,
+        "email:info@make.com": 1797603461947,
+        "email:community@alidropship.com": 1797874841370,
+        "email:messages@notifications.freelancer.com": 1797603463810,
+        "email:mail@mail.adobe.com": 1797864128538,
+        "email:team@ship.emergent.sh": 1797864129071
+      },
+      "recentEvents": [
+        {
+          "id": "ev_em_1a299271a8105574",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "AliDropship",
+          "summary": "New email inquiry: \"Seriously, why haven’t you taken free money?\"",
+          "timestamp": "2026-12-21T17:40:40.246Z"
+        },
+        {
+          "id": "ev_em_re_1a299271a8105574",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "community@alidropship.com",
+          "summary": "Auto-replied to AliDropship regarding \"Seriously, why haven’t you taken free money?\"",
+          "timestamp": "2026-12-21T17:40:41.370Z"
+        },
+        {
+          "id": "ev_em_1a2992d8c2075569",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"🚨 11 hours to get grandfathered at today's rate\"",
+          "timestamp": "2026-12-21T17:40:45.288Z"
+        },
+        {
+          "id": "ev_em_re_1a2992d8c2075569",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "me@juliangoldie.com",
+          "summary": "Auto-replied to Julian Goldie regarding \"🚨 11 hours to get grandfathered at today's rate\"",
+          "timestamp": "2026-12-21T17:40:46.032Z"
+        },
+        {
+          "id": "ev_em_1a2974cf18f7f4c8",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Adobe Creative Cloud",
+          "summary": "New email inquiry: \"Season's greetings from Adobe\"",
+          "timestamp": "2026-12-21T14:42:07.915Z"
+        },
+        {
+          "id": "ev_em_1a297464b637e43c",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"NEW GPT-Live Update is WILD! 🤯\"",
+          "timestamp": "2026-12-21T14:42:08.153Z"
+        },
+        {
+          "id": "ev_em_1a296ded5bf257b9",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Emergent",
+          "summary": "New email inquiry: \"Something cool is brewing with your app\"",
+          "timestamp": "2026-12-21T14:42:08.361Z"
+        },
+        {
+          "id": "ev_em_re_1a2974cf18f7f4c8",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "mail@mail.adobe.com",
+          "summary": "Auto-replied to Adobe Creative Cloud regarding \"Season's greetings from Adobe\"",
+          "timestamp": "2026-12-21T14:42:08.538Z"
+        },
+        {
+          "id": "ev_em_re_1a297464b637e43c",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "me@juliangoldie.com",
+          "summary": "Auto-replied to Julian Goldie regarding \"NEW GPT-Live Update is WILD! 🤯\"",
+          "timestamp": "2026-12-21T14:42:08.934Z"
+        },
+        {
+          "id": "ev_em_re_1a296ded5bf257b9",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "team@ship.emergent.sh",
+          "summary": "Auto-replied to Emergent regarding \"Something cool is brewing with your app\"",
+          "timestamp": "2026-12-21T14:42:09.072Z"
+        },
+        {
+          "id": "ev_em_1a298ad9b377b5b5",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"Fwd: your Money Maker Pack opened\"",
+          "timestamp": "2026-12-21T14:42:09.897Z"
+        },
+        {
+          "id": "ev_em_1a29403b140c2c51",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "AliDropship",
+          "summary": "New email inquiry: \"Your free Apple store will be removed tomorrow\"",
+          "timestamp": "2026-12-21T14:42:10.222Z"
+        },
+        {
+          "id": "ev_em_re_1a29403b140c2c51",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "community@alidropship.com",
+          "summary": "Auto-replied to AliDropship regarding \"Your free Apple store will be removed tomorrow\"",
+          "timestamp": "2026-12-21T14:42:10.834Z"
+        },
+        {
+          "id": "ev_em_1a293cc00f3fd275",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"warning: Christmas AI Cash Agents gone in 12 hours\"",
+          "timestamp": "2026-12-21T14:42:10.950Z"
+        },
+        {
+          "id": "ev_em_1a293b46b488a436",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Etsy",
+          "summary": "New email inquiry: \"Small plates, big personality\"",
+          "timestamp": "2026-12-21T14:42:11.930Z"
+        },
+        {
+          "id": "ev_em_re_1a293b46b488a436",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "email@email.etsy.com",
+          "summary": "Auto-replied to Etsy regarding \"Small plates, big personality\"",
+          "timestamp": "2026-12-21T14:42:12.624Z"
+        },
+        {
+          "id": "ev_em_1a29340605b9605b",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "AliDropship",
+          "summary": "New email inquiry: \"Our Boss is on vacation\"",
+          "timestamp": "2026-12-21T14:42:12.882Z"
+        },
+        {
+          "id": "ev_em_1a2921fec8121c91",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"NEW Google AI Studio Update is ABSURD!\"",
+          "timestamp": "2026-12-21T14:42:13.708Z"
+        },
+        {
+          "id": "ev_em_1a29627ef2081006",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"⚠️ warning: 1hr left\"",
+          "timestamp": "2026-12-21T14:42:15.041Z"
+        },
+        {
+          "id": "ev_em_1a2947058ea81031",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"Re: your Christmas cash agents (9 hours left)\"",
+          "timestamp": "2026-12-21T14:42:15.436Z"
+        },
+        {
+          "id": "ev_em_1a28690c32fc2cb3",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Supabase",
+          "summary": "New email inquiry: \"Supa Update December 2026\"",
+          "timestamp": "2026-12-18T14:17:36.363Z"
+        },
+        {
+          "id": "ev_em_re_1a28690c32fc2cb3",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "welcome@supabase.com",
+          "summary": "Auto-replied to Supabase regarding \"Supa Update December 2026\"",
+          "timestamp": "2026-12-18T14:17:37.284Z"
+        },
+        {
+          "id": "ev_em_1a2867d154c952ec",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"2 hours left: your hermes lead machine\"",
+          "timestamp": "2026-12-18T14:17:38.693Z"
+        },
+        {
+          "id": "ev_em_1a28562e9a927115",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Vercel",
+          "summary": "New email inquiry: \"Your Vercel Wrapped 2026\"",
+          "timestamp": "2026-12-18T14:17:38.696Z"
+        },
+        {
+          "id": "ev_em_1a284d8898846d04",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Etsy",
+          "summary": "New email inquiry: \"Your dose of holiday inspo 🎁\"",
+          "timestamp": "2026-12-18T14:17:38.698Z"
+        },
+        {
+          "id": "ev_em_re_1a2867d154c952ec",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "me@juliangoldie.com",
+          "summary": "Auto-replied to Julian Goldie regarding \"2 hours left: your hermes lead machine\"",
+          "timestamp": "2026-12-18T14:17:39.412Z"
+        },
+        {
+          "id": "ev_em_re_1a28562e9a927115",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "ship@info.vercel.com",
+          "summary": "Auto-replied to Vercel regarding \"Your Vercel Wrapped 2026\"",
+          "timestamp": "2026-12-18T14:17:39.771Z"
+        },
+        {
+          "id": "ev_em_re_1a284d8898846d04",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "email@email.etsy.com",
+          "summary": "Auto-replied to Etsy regarding \"Your dose of holiday inspo 🎁\"",
+          "timestamp": "2026-12-18T14:17:39.942Z"
+        },
+        {
+          "id": "ev_em_1a284a28c352dbee",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Make",
+          "summary": "New email inquiry: \"Out of office? Your AI agents aren’t 🎄\"",
+          "timestamp": "2026-12-18T14:17:41.058Z"
+        },
+        {
+          "id": "ev_em_1a2848df43b9a721",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "AliDropship",
+          "summary": "New email inquiry: \"Your free Apple store will be removed tomorrow\"",
+          "timestamp": "2026-12-18T14:17:41.722Z"
+        },
+        {
+          "id": "ev_em_re_1a284a28c352dbee",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "info@make.com",
+          "summary": "Auto-replied to Make regarding \"Out of office? Your AI agents aren’t 🎄\"",
+          "timestamp": "2026-12-18T14:17:41.947Z"
+        },
+        {
+          "id": "ev_em_re_1a2848df43b9a721",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "community@alidropship.com",
+          "summary": "Auto-replied to AliDropship regarding \"Your free Apple store will be removed tomorrow\"",
+          "timestamp": "2026-12-18T14:17:42.393Z"
+        },
+        {
+          "id": "ev_em_1a283ccc2b85ce49",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "AliDropship",
+          "summary": "New email inquiry: \"How to start earning with your future store right after launch?\"",
+          "timestamp": "2026-12-18T14:17:42.939Z"
+        },
+        {
+          "id": "ev_em_1a284aee761462a4",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Sabrina (Freelancer)",
+          "summary": "New email inquiry: \"Re: Sabrina\"",
+          "timestamp": "2026-12-18T14:17:42.958Z"
+        },
+        {
+          "id": "ev_em_re_1a284aee761462a4",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "messages@notifications.freelancer.com",
+          "summary": "Auto-replied to Sabrina (Freelancer) regarding \"Re: Sabrina\"",
+          "timestamp": "2026-12-18T14:17:43.811Z"
+        },
+        {
+          "id": "ev_em_1a284580cc769f91",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"got hermes and still no leads? (ends tonight)\"",
+          "timestamp": "2026-12-18T14:17:45.672Z"
+        },
+        {
+          "id": "ev_em_1a2897e5fcd01399",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Julian Goldie",
+          "summary": "New email inquiry: \"made you something\"",
+          "timestamp": "2026-12-18T14:14:30.458Z"
+        },
+        {
+          "id": "ev_em_re_1a2897e5fcd01399",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "me@juliangoldie.com",
+          "summary": "Auto-replied to Julian Goldie regarding \"made you something\"",
+          "timestamp": "2026-12-18T14:14:31.177Z"
+        },
+        {
+          "id": "ev_em_1a2897673fc8d8ed",
+          "channel": "Gmail",
+          "type": "received_lead",
+          "sender": "Mayank",
+          "summary": "New email inquiry: \"Re: Hello Mayank\"",
+          "timestamp": "2026-12-18T14:06:22.681Z"
+        },
+        {
+          "id": "ev_em_re_1a2897673fc8d8ed",
+          "channel": "Gmail",
+          "type": "auto_replied",
+          "sender": "4762mayankj@gmail.com",
+          "summary": "Auto-replied to Mayank regarding \"Re: Hello Mayank\"",
+          "timestamp": "2026-12-18T14:06:23.654Z"
+        }
+      ]
     }
   }
 }

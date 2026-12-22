@@ -13,6 +13,16 @@ import {
   unregisterTenantChannelRoutes,
 } from './tenantStore';
 import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter';
+import {
+  getNangoSecretKey,
+  disconnectTenantNangoByProvider,
+  getTenantNangoFacebookConnection,
+  fetchFacebookConversationsViaNangoProxy,
+  fetchFacebookPostsViaNangoProxy,
+  fetchFacebookLeadAdsViaNangoProxy,
+  sendFacebookMessengerViaNangoProxy,
+  replyFacebookCommentViaNangoProxy,
+} from './nangoRouter';
 
 const GRAPH_VERSION = 'v21.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
@@ -209,13 +219,29 @@ export function registerFacebookChannelRoutes(
       getTenantSecretPlain(tenant.tenantId, 'FACEBOOK_PAGE_ACCESS_TOKEN') ||
         getTenantSecretPlain(tenant.tenantId, 'FACEBOOK_PAGE_TOKEN')
     );
-    const connected = Boolean(cfg.verified && cfg.accountHandle && hasToken);
+    const directConnected = Boolean(cfg.verified && cfg.accountHandle && hasToken);
+
+    const nangoConns: any[] = Array.isArray(vault.configs?.nango_connections?.accounts)
+      ? vault.configs.nango_connections.accounts
+      : [];
+    const nangoFbConn =
+      (vault.configs?.nango_facebook?.verified ? vault.configs.nango_facebook : null) ||
+      nangoConns.find((c: any) =>
+        `${c.providerConfigKey || ''} ${c.provider || ''}`.toLowerCase().includes('facebook')
+      );
+    const nangoConnected = Boolean(nangoFbConn);
+    const connected = directConnected || nangoConnected;
 
     const hasIgToken = Boolean(
       getTenantSecretPlain(tenant.tenantId, 'INSTAGRAM_ACCESS_TOKEN')
     );
+    const nangoIgConn =
+      (vault.configs?.nango_instagram?.verified ? vault.configs.nango_instagram : null) ||
+      nangoConns.find((c: any) =>
+        `${c.providerConfigKey || ''} ${c.provider || ''}`.toLowerCase().includes('instagram')
+      );
     const instagramConnected = Boolean(
-      igCfg.verified && igCfg.accountHandle && hasIgToken
+      (igCfg.verified && igCfg.accountHandle && hasIgToken) || nangoIgConn
     );
 
     const metaAppId = String(
@@ -233,14 +259,31 @@ export function registerFacebookChannelRoutes(
     res.json({
       ok: true,
       connected,
-      pageName: connected ? String(cfg.accountHandle || '') : '',
-      pageId: connected ? String(cfg.metaPageId || cfg.metaAssetId || '') : '',
+      pageName: directConnected
+        ? String(cfg.accountHandle || '')
+        : nangoConnected
+        ? String(nangoFbConn?.accountHandle || 'Facebook Page')
+        : '',
+      pageId: directConnected
+        ? String(cfg.metaPageId || cfg.metaAssetId || '')
+        : nangoConnected
+        ? String(nangoFbConn?.connectionId || '')
+        : '',
       linkedIgHandle: instagramConnected
-        ? String(igCfg.accountHandle || '')
+        ? String(igCfg.accountHandle || nangoIgConn?.accountHandle || '')
         : String(cfg.linkedIgHandle || ''),
       instagramAlsoConnected: instagramConnected,
-      authMethod: connected ? String(cfg.authMethod || 'direct_token') : null,
-      verifiedDetail: connected ? String(cfg.verifiedDetail || '') : '',
+      authMethod: directConnected
+        ? String(cfg.authMethod || 'direct_token')
+        : nangoConnected
+        ? 'nango'
+        : null,
+      verifiedDetail: directConnected
+        ? String(cfg.verifiedDetail || '')
+        : nangoConnected
+        ? String(nangoFbConn?.verifiedDetail || 'Connected via Nango')
+        : '',
+      nangoConfigured: Boolean(getNangoSecretKey()),
       metaOAuthConfigured: Boolean(metaAppId && metaAppSecret),
       callbackUrl: `${baseUrl}/api/oauth/meta/callback`,
       webhookUrl: `${baseUrl}/api/meta/webhook`,
@@ -500,6 +543,25 @@ export function registerFacebookChannelRoutes(
       const tenant = resolveRequestTenant(req);
       const creds = getTenantFacebookCredentials(tenant.tenantId);
       if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_facebook?.verified
+        );
+        if (hasNango) {
+          const nangoRes = await fetchFacebookConversationsViaNangoProxy(tenant.tenantId);
+          if (!nangoRes.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoRes.error || 'Could not load Facebook Messenger conversations via Nango.',
+            });
+          }
+          return res.json({
+            ok: true,
+            pageName: nangoRes.pageName || 'Facebook Page',
+            conversations: nangoRes.conversations,
+            connectedViaNango: true,
+          });
+        }
         return res.status(400).json({
           ok: false,
           error: 'Connect your Facebook Page first.',
@@ -573,6 +635,25 @@ export function registerFacebookChannelRoutes(
       const tenant = resolveRequestTenant(req);
       const creds = getTenantFacebookCredentials(tenant.tenantId);
       if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_facebook?.verified
+        );
+        if (hasNango) {
+          const nangoRes = await fetchFacebookPostsViaNangoProxy(tenant.tenantId);
+          if (!nangoRes.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoRes.error || 'Could not load Facebook Page posts via Nango.',
+            });
+          }
+          return res.json({
+            ok: true,
+            pageName: nangoRes.pageName || 'Facebook Page',
+            posts: nangoRes.posts,
+            connectedViaNango: true,
+          });
+        }
         return res.status(400).json({
           ok: false,
           error: 'Connect your Facebook Page first.',
@@ -630,6 +711,25 @@ export function registerFacebookChannelRoutes(
       const tenant = resolveRequestTenant(req);
       const creds = getTenantFacebookCredentials(tenant.tenantId);
       if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_facebook?.verified
+        );
+        if (hasNango) {
+          const nangoRes = await fetchFacebookLeadAdsViaNangoProxy(tenant.tenantId);
+          if (!nangoRes.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoRes.error || 'Could not load Facebook Lead Ads via Nango.',
+            });
+          }
+          return res.json({
+            ok: true,
+            pageName: nangoRes.pageName || 'Facebook Page',
+            forms: nangoRes.forms,
+            connectedViaNango: true,
+          });
+        }
         return res.status(400).json({
           ok: false,
           error: 'Connect your Facebook Page first.',
@@ -870,13 +970,6 @@ export function registerFacebookChannelRoutes(
     try {
       const tenant = resolveRequestTenant(req);
       const creds = getTenantFacebookCredentials(tenant.tenantId);
-      if (!creds) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Connect your Facebook Page first.',
-        });
-      }
-
       const recipientId = sanitizeText(req.body?.recipientId, 40);
       const message = sanitizeText(req.body?.message, 1800);
       const recipientLabel =
@@ -892,6 +985,41 @@ export function registerFacebookChannelRoutes(
         return res.status(400).json({
           ok: false,
           error: 'Enter a reply message before sending.',
+        });
+      }
+
+      if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_facebook?.verified
+        );
+        if (hasNango) {
+          const nangoSend = await sendFacebookMessengerViaNangoProxy(tenant.tenantId, {
+            recipientId,
+            message,
+          });
+          if (!nangoSend.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoSend.error || 'Could not send Messenger reply via Nango.',
+            });
+          }
+          appendFacebookActivity(tenant.tenantId, {
+            id: String(nangoSend.messageId || crypto.randomBytes(4).toString('hex')),
+            type: 'messenger_outbound',
+            recipient: recipientLabel,
+            body: message,
+            timestamp: new Date().toISOString(),
+          });
+          return res.json({
+            ok: true,
+            messageId: String(nangoSend.messageId || ''),
+            recipientId,
+          });
+        }
+        return res.status(400).json({
+          ok: false,
+          error: 'Connect your Facebook Page first.',
         });
       }
 
@@ -946,13 +1074,6 @@ export function registerFacebookChannelRoutes(
     try {
       const tenant = resolveRequestTenant(req);
       const creds = getTenantFacebookCredentials(tenant.tenantId);
-      if (!creds) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Connect your Facebook Page first.',
-        });
-      }
-
       const commentId = sanitizeText(req.body?.commentId, 80);
       const message = sanitizeText(req.body?.message, 1500);
       const recipientLabel =
@@ -968,6 +1089,41 @@ export function registerFacebookChannelRoutes(
         return res.status(400).json({
           ok: false,
           error: 'Enter a reply message before posting.',
+        });
+      }
+
+      if (!creds) {
+        const hasNango = Boolean(
+          getTenantNangoFacebookConnection(tenant.tenantId) ||
+            (loadTenantVault(tenant.tenantId) as any).configs?.nango_facebook?.verified
+        );
+        if (hasNango) {
+          const nangoReply = await replyFacebookCommentViaNangoProxy(tenant.tenantId, {
+            commentId,
+            message,
+          });
+          if (!nangoReply.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: nangoReply.error || 'Could not reply to Facebook comment via Nango.',
+            });
+          }
+          appendFacebookActivity(tenant.tenantId, {
+            id: String(nangoReply.replyId || crypto.randomBytes(4).toString('hex')),
+            type: 'comment_reply',
+            recipient: recipientLabel,
+            body: message,
+            timestamp: new Date().toISOString(),
+          });
+          return res.json({
+            ok: true,
+            replyId: String(nangoReply.replyId || ''),
+            commentId,
+          });
+        }
+        return res.status(400).json({
+          ok: false,
+          error: 'Connect your Facebook Page first.',
         });
       }
 
@@ -1014,7 +1170,7 @@ export function registerFacebookChannelRoutes(
   });
 
   // 11. Disconnect Facebook Page
-  app.post('/api/facebook/disconnect', (req: Request, res: Response) => {
+  app.post('/api/facebook/disconnect', async (req: Request, res: Response) => {
     const tenant = resolveRequestTenant(req);
     setTenantSecretPlain(tenant.tenantId, 'FACEBOOK_PAGE_ACCESS_TOKEN', '');
     setTenantSecretPlain(tenant.tenantId, 'FACEBOOK_PAGE_TOKEN', '');
@@ -1026,6 +1182,7 @@ export function registerFacebookChannelRoutes(
       saveTenantVault(tenant.tenantId, vault);
     }
     unregisterTenantChannelRoutes(tenant.tenantId, 'facebook');
+    await disconnectTenantNangoByProvider(tenant.tenantId, 'facebook').catch(() => {});
 
     res.json({ ok: true, connected: false });
   });

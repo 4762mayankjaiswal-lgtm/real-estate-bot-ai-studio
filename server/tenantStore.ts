@@ -13,6 +13,65 @@ const MASTER_SECRET =
 
 export const TENANT_COOKIE_NAME = 'atelier_tenant_session';
 
+export interface ClientPermissions {
+  assistantAndCalls: boolean;
+  channelsAndIntake: boolean;
+  leadsCrm: boolean;
+  properties: boolean;
+  aiBuyerCalls: boolean;
+  humanAgents: boolean;
+  performance: boolean;
+  canEditLeads: boolean;
+  canEditProperties: boolean;
+  canManageAiEmployees: boolean;
+  canManageHumanAgents: boolean;
+  canManageChannels: boolean;
+  canConfigureAiKey: boolean;
+  canExportData: boolean;
+}
+
+export const FULL_CLIENT_PERMISSIONS: ClientPermissions = {
+  assistantAndCalls: true,
+  channelsAndIntake: true,
+  leadsCrm: true,
+  properties: true,
+  aiBuyerCalls: true,
+  humanAgents: true,
+  performance: true,
+  canEditLeads: true,
+  canEditProperties: true,
+  canManageAiEmployees: true,
+  canManageHumanAgents: true,
+  canManageChannels: true,
+  canConfigureAiKey: true,
+  canExportData: true,
+};
+
+export function normalizeClientPermissions(
+  raw?: Partial<ClientPermissions> | null,
+  isAdmin = false
+): ClientPermissions {
+  if (isAdmin || !raw || typeof raw !== 'object') {
+    return { ...FULL_CLIENT_PERMISSIONS };
+  }
+  return {
+    assistantAndCalls: raw.assistantAndCalls !== false,
+    channelsAndIntake: raw.channelsAndIntake !== false,
+    leadsCrm: raw.leadsCrm !== false,
+    properties: raw.properties !== false,
+    aiBuyerCalls: raw.aiBuyerCalls !== false,
+    humanAgents: raw.humanAgents !== false,
+    performance: raw.performance !== false,
+    canEditLeads: raw.canEditLeads !== false,
+    canEditProperties: raw.canEditProperties !== false,
+    canManageAiEmployees: raw.canManageAiEmployees !== false,
+    canManageHumanAgents: raw.canManageHumanAgents !== false,
+    canManageChannels: raw.canManageChannels !== false,
+    canConfigureAiKey: raw.canConfigureAiKey !== false,
+    canExportData: raw.canExportData !== false,
+  };
+}
+
 export interface TenantAccountRecord {
   tenantId: string;
   email: string;
@@ -21,6 +80,7 @@ export interface TenantAccountRecord {
   role: 'ADMIN' | 'CLIENT';
   licenseKey: string;
   planTier: string;
+  permissions?: ClientPermissions;
   passwordSalt?: string;
   passwordHash?: string;
   createdAt: string;
@@ -35,7 +95,9 @@ export interface TenantSessionPayload {
   clientEmail: string;
   licenseKey: string;
   planTier: string;
+  permissions?: ClientPermissions;
   issuedAt: number;
+  authenticated?: boolean;
 }
 
 export interface AssetRoutingEntry {
@@ -65,13 +127,20 @@ export interface IsolatedTenantVault {
       verified?: boolean;
       verifiedDetail?: string;
       updatedAt: string;
-      authMethod?: 'meta_oauth' | 'official_api' | 'n8n_webhook' | 'ultramsg_qr' | 'zorcha';
+      authMethod?: 'meta_oauth' | 'official_api' | 'n8n_webhook' | 'ultramsg_qr' | 'zorcha' | 'nango';
       metaAssetId?: string;
       metaPageId?: string;
       metaWabaId?: string;
       zorchaWebhookToken?: string;
       zorchaFlowName?: string;
       zorchaOutboundWebhookUrl?: string;
+      host?: string;
+      authIntegrationKey?: string;
+      connectionId?: string;
+      providerConfigKey?: string;
+      provider?: string;
+      email?: string;
+      lastLoginAt?: string;
       accounts?: any[];
     }
   >;
@@ -211,6 +280,7 @@ export function verifyTenantSessionToken(token: string): TenantSessionPayload | 
       clientEmail: String(parsed.clientEmail || ''),
       licenseKey: String(parsed.licenseKey || ''),
       planTier: String(parsed.planTier || 'Growth'),
+      permissions: normalizeClientPermissions(parsed.permissions, role === 'ADMIN'),
       issuedAt: Number(parsed.issuedAt || Date.now()),
     };
   } catch {
@@ -259,24 +329,24 @@ export function resolveRequestTenant(req: Request): TenantSessionPayload {
   const headerToken = String(req.headers['x-tenant-session'] || '').trim();
   if (headerToken) {
     const verified = verifyTenantSessionToken(headerToken);
-    if (verified) return verified;
+    if (verified) return { ...verified, authenticated: true };
   }
 
   // 2. Check Authorization Bearer token (if it's our signed session token)
   const authHeader = String(req.headers['authorization'] || '').trim();
   if (authHeader.startsWith('Bearer ')) {
     const verified = verifyTenantSessionToken(authHeader.slice(7).trim());
-    if (verified) return verified;
+    if (verified) return { ...verified, authenticated: true };
   }
 
   // 3. Check HttpOnly signed cookie
   const cookies = parseCookieHeader(req.headers.cookie);
   if (cookies[TENANT_COOKIE_NAME]) {
     const verified = verifyTenantSessionToken(cookies[TENANT_COOKIE_NAME]);
-    if (verified) return verified;
+    if (verified) return { ...verified, authenticated: true };
   }
 
-  // Fallback for single-user local admin preview before explicit login
+  // Fallback for unauthenticated single-session preview (never valid for Admin routes)
   return {
     tenantId: 'admin_default',
     role: 'ADMIN',
@@ -285,7 +355,9 @@ export function resolveRequestTenant(req: Request): TenantSessionPayload {
     clientEmail: 'khushi4762@gmail.com',
     licenseKey: '',
     planTier: 'Enterprise',
+    permissions: { ...FULL_CLIENT_PERMISSIONS },
     issuedAt: Date.now(),
+    authenticated: false,
   };
 }
 
