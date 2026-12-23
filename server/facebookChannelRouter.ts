@@ -23,6 +23,14 @@ import {
   sendFacebookMessengerViaNangoProxy,
   replyFacebookCommentViaNangoProxy,
 } from './nangoRouter';
+import { classifyMessagesBatch } from './messageClassifier';
+import {
+  buildPropertyContextForPrompt,
+  ensureReplyIncludesPropertyDetails,
+  formatFullPropertyDossierText,
+  matchPropertiesWithFullDetails,
+  selectPropertiesForInquiry,
+} from './propertyDetailsHelper';
 
 const GRAPH_VERSION = 'v21.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
@@ -178,30 +186,7 @@ function appendFacebookActivity(tenantId: string, entry: FacebookActivityItem) {
 }
 
 function matchTopPropertiesSimple(queryText: string, properties: any[]) {
-  const q = queryText.toLowerCase();
-  const scored = (Array.isArray(properties) ? properties : []).map((p: any) => {
-    let score = 68;
-    const title = String(p.title || '').toLowerCase();
-    const hood = String(p.neighborhood || p.address || '').toLowerCase();
-    const words = q.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
-    for (const w of words) {
-      if (title.includes(w) || hood.includes(w)) score += 9;
-    }
-    if (String(p.status || 'Active').toLowerCase() === 'active') score += 5;
-    return {
-      id: String(p.id || ''),
-      title: String(p.title || 'Featured Listing'),
-      neighborhood: String(p.neighborhood || p.address || 'Prime Location'),
-      priceFormatted:
-        String(p.priceFormatted || '') ||
-        (p.price ? `$${Number(p.price).toLocaleString()}` : 'Price on request'),
-      beds: Number(p.beds || 0),
-      baths: Number(p.baths || 0),
-      matchScore: Math.min(98, score),
-      reason: 'Matched from active portfolio',
-    };
-  });
-  return scored.sort((a, b) => b.matchScore - a.matchScore).slice(0, 3);
+  return matchPropertiesWithFullDetails(queryText, properties, '', 3);
 }
 
 export function registerFacebookChannelRoutes(
@@ -541,6 +526,35 @@ export function registerFacebookChannelRoutes(
   app.get('/api/facebook/conversations', async (req: Request, res: Response) => {
     try {
       const tenant = resolveRequestTenant(req);
+      const attachFbClassifications = async (rawConvos: any[]) => {
+        if (!Array.isArray(rawConvos) || rawConvos.length === 0) return [];
+        const ws = loadTenantWorkspace(tenant.tenantId) || {};
+        const existingPhones = new Set<string>(
+          (Array.isArray(ws.leads) ? ws.leads : [])
+            .map((l: any) => String(l?.phone || '').trim().toLowerCase())
+            .filter((p: string) => p && p !== 'not provided')
+        );
+        const classifications = await classifyMessagesBatch({
+          tenantId: tenant.tenantId,
+          items: rawConvos.map((c: any) => ({
+            id: String(c.conversationId || ''),
+            channel: 'facebook_dm' as const,
+            senderName: String(c.participantName || 'Facebook User'),
+            senderAddress: String(c.participantId || ''),
+            body: String(c.latestMessage || c.messages?.[0]?.text || ''),
+            isExistingLeadThread:
+              (Array.isArray(c.messages) && c.messages.length > 1) ||
+              existingPhones.has(String(c.participantId || '').toLowerCase()),
+          })),
+          deps,
+          timeoutMs: 4500,
+        });
+        return rawConvos.map((c: any, idx: number) => ({
+          ...c,
+          classification: classifications[idx],
+        }));
+      };
+
       const creds = getTenantFacebookCredentials(tenant.tenantId);
       if (!creds) {
         const hasNango = Boolean(
@@ -555,10 +569,11 @@ export function registerFacebookChannelRoutes(
               error: nangoRes.error || 'Could not load Facebook Messenger conversations via Nango.',
             });
           }
+          const conversations = await attachFbClassifications(nangoRes.conversations || []);
           return res.json({
             ok: true,
             pageName: nangoRes.pageName || 'Facebook Page',
-            conversations: nangoRes.conversations,
+            conversations,
             connectedViaNango: true,
           });
         }
@@ -586,7 +601,7 @@ export function registerFacebookChannelRoutes(
       }
 
       const rawConversations = Array.isArray(data?.data) ? data.data : [];
-      const conversations = rawConversations.map((conv: any) => {
+      const mappedConversations = rawConversations.map((conv: any) => {
         const participants = Array.isArray(conv?.participants?.data)
           ? conv.participants.data
           : [];
@@ -616,6 +631,7 @@ export function registerFacebookChannelRoutes(
         };
       });
 
+      const conversations = await attachFbClassifications(mappedConversations);
       return res.json({
         ok: true,
         pageName: creds.pageName,
@@ -877,12 +893,11 @@ export function registerFacebookChannelRoutes(
         `${incomingText} ${customNote}`,
         properties
       );
-      const listingContext = matched
-        .map(
-          (p) =>
-            `- ${p.title} (${p.neighborhood}) · ${p.priceFormatted} · ${p.beds}bd/${p.baths}ba`
-        )
-        .join('\n');
+      const targets = selectPropertiesForInquiry(
+        `${incomingText} ${customNote}`,
+        matched
+      );
+      const listingContext = buildPropertyContextForPrompt(properties, 8);
 
       const aiCreds = resolveAiCredentialsForFacebook(
         tenant.tenantId,
@@ -895,8 +910,8 @@ export function registerFacebookChannelRoutes(
           const systemInstruction = [
             'You are a top-performing real estate brokerage advisor replying on Facebook.',
             kind === 'comment'
-              ? 'Write a warm, concise public Facebook post comment reply (2-3 sentences max) inviting the commenter to DM or book a tour.'
-              : 'Write a warm, helpful Facebook Messenger reply (3-4 short sentences max) referencing the best matching listing and offering a viewing or quick call.',
+              ? 'Write a warm, concise public Facebook post comment reply (2-3 sentences max) sharing the listing details and inviting the commenter to DM for all photos, video, and tour slots.'
+              : 'Write a warm, helpful Facebook Messenger reply (plain text). Whenever the buyer asks about any property, include ALL available details of the property (title, highlight tag, status, full address, neighborhood, price, beds, baths, sqft, tour slots) PLUS all photo URLs and walkthrough video URL from Active Inventory, and offer a viewing.',
             assistantPrompt ? `Brokerage instructions: ${assistantPrompt}` : '',
             'Return strictly JSON: {"reply": "..."} with no markdown code fences.',
           ]
@@ -910,7 +925,9 @@ export function registerFacebookChannelRoutes(
             }`,
             customNote ? `Agent note: ${customNote}` : '',
             leadFormUrl ? `Direct inquiry link: ${leadFormUrl}` : '',
-            listingContext ? `Matching properties:\n${listingContext}` : '',
+            listingContext.length > 0
+              ? `Matching properties (complete specs, photos & video):\n${JSON.stringify(listingContext)}`
+              : '',
           ]
             .filter(Boolean)
             .join('\n');
@@ -923,11 +940,20 @@ export function registerFacebookChannelRoutes(
             systemInstruction,
             userPrompt,
           });
-          const reply = sanitizeText(llmResult?.data?.reply, 1200);
-          if (reply) {
+          const rawReply = sanitizeText(llmResult?.data?.reply, 2600);
+          if (rawReply) {
+            const replyOut =
+              kind === 'messenger' && matched.length > 0
+                ? ensureReplyIncludesPropertyDetails(
+                    rawReply,
+                    matched,
+                    `${incomingText} ${customNote}`,
+                    { includeMediaUrls: true }
+                  )
+                : rawReply;
             return res.json({
               ok: true,
-              reply,
+              reply: replyOut,
               usedAiModel: `${String(llmResult.usedProvider || aiCreds.provider).toUpperCase()} · ${String(llmResult.usedModel || aiCreds.model)}`,
             });
           }
@@ -936,19 +962,22 @@ export function registerFacebookChannelRoutes(
         }
       }
 
-      const topListing = matched[0];
+      const topListing = targets[0];
+      const dossierBlock = targets
+        .map((p) => formatFullPropertyDossierText(p, { includeMediaUrls: true }))
+        .join('\n\n');
       const fallbackReply =
         kind === 'comment'
           ? `Hi ${senderName}! Thanks for reaching out — ${
               topListing
-                ? `${topListing.title} (${topListing.priceFormatted})`
+                ? `${topListing.title} (${[topListing.address, topListing.neighborhood].filter(Boolean).join(', ')}) at ${topListing.priceFormatted}`
                 : 'our latest listings'
-            } are currently available for private tours. Send us a quick Messenger note and we'll share full details right away!`
+            } are currently available for private tours. Send us a quick Messenger note and we'll share all photos, walkthrough video, and details right away!`
           : `Hi ${senderName}, thanks for messaging us! ${
-              topListing
-                ? `Based on your inquiry, ${topListing.title} in ${topListing.neighborhood} (${topListing.priceFormatted}) looks like a great fit.`
-                : 'We have a few active listings that match what you are looking for.'
-            } Would you like to schedule a private viewing this week?${
+              dossierBlock
+                ? `Here are all details, photos, and the walkthrough video:\n\n${dossierBlock}\n\n`
+                : 'We have a few active listings that match what you are looking for. '
+            }Would you like to schedule a private viewing this week?${
               leadFormUrl ? ` You can also share your preferences here: ${leadFormUrl}` : ''
             }`;
 
@@ -971,7 +1000,7 @@ export function registerFacebookChannelRoutes(
       const tenant = resolveRequestTenant(req);
       const creds = getTenantFacebookCredentials(tenant.tenantId);
       const recipientId = sanitizeText(req.body?.recipientId, 40);
-      const message = sanitizeText(req.body?.message, 1800);
+      const message = sanitizeText(req.body?.message, 2500);
       const recipientLabel =
         sanitizeText(req.body?.recipientLabel, 120) || recipientId;
 

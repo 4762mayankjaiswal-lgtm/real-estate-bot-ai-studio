@@ -49,7 +49,7 @@ export function loadMswDb(): MswMockDatabase {
   const initial: MswMockDatabase = {
     masterAdminKey: 'ADMIN-ESTATE-2026',
     portalSettings: {
-      brandName: 'Atelier Estate AI',
+      brandName: 'Estate Flow Ai',
       tagline: 'Autonomous 24/7 Real Estate AI Workforce & Omnichannel CRM',
       whatsappNumber: '',
       calendlyUrl: '',
@@ -779,7 +779,7 @@ export const handlers = [
     const body = (await request.json().catch(() => ({}))) as Record<string, any>;
     const db = loadMswDb();
     const fromAddr =
-      db.vaultConfigs['gmail']?.accountHandle || 'noreply@atelierestate.ai';
+      db.vaultConfigs['gmail']?.accountHandle || 'noreply@estateflow.ai';
 
     return HttpResponse.json({
       ok: true,
@@ -949,8 +949,8 @@ export const handlers = [
       durationMinutes: Number(body.durationMinutes) || 45,
       agentId: body.agentId || 'ha-1',
       agentName: body.agentName || 'Assigned Agent',
-      agentEmail: body.agentEmail || 'agent@atelierestate.com',
-      calendarId: body.agentEmail || 'agent@atelierestate.com',
+      agentEmail: body.agentEmail || 'agent@estateflow.ai',
+      calendarId: body.agentEmail || 'agent@estateflow.ai',
       leadId: body.leadId,
       leadName: body.leadName || 'Client Lead',
       leadEmail: body.leadEmail || 'client@example.com',

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Bot,
   Send,
@@ -94,6 +94,38 @@ import {
   HumanAgentsDirectoryView,
   LeadAiAnalysisModal,
 } from './components/BotLogsAndHumanAgents';
+import { supabase } from './supabaseClient';
+import { verifySupabaseClientSession } from './services/supabaseService';
+import {
+  loadUserCrmData,
+  signOutSupabase,
+  createPropertyInSupabase,
+  updatePropertyInSupabase,
+  deletePropertyInSupabase,
+  createLeadInSupabase,
+  updateLeadInSupabase,
+  bulkUpdateLeadsInSupabase,
+  deleteLeadInSupabase,
+  bulkDeleteLeadsInSupabase,
+  createReminderInSupabase,
+  updateReminderInSupabase,
+  deleteReminderInSupabase,
+  createHumanAgentInSupabase,
+  updateHumanAgentInSupabase,
+  deleteHumanAgentInSupabase,
+  createScheduledMeetingInSupabase,
+  upsertAiEmployeeInSupabase,
+  deleteAiEmployeeInSupabase,
+} from './services/supabaseCrmService';
+import {
+  uploadFileToAppBucket,
+  uploadVideoToAppBucket,
+  getSignedUrlsForAppFiles,
+  getSignedUrlsForAppVideos,
+  deleteFileFromAppBucket,
+  deleteVideoFromAppBucket,
+  isPrivateStoragePath,
+} from './services/supabaseStorageService';
 
 function renderRichMessageText(
   text: string,
@@ -293,7 +325,7 @@ export function App() {
     notificationEmail: string;
     backendUrl: string;
   }>({
-    brandName: 'Atelier Estate AI',
+    brandName: 'Estate Flow Ai',
     tagline: 'Real Estate AI Workforce & CRM',
     whatsappNumber: '',
     calendlyUrl: '',
@@ -645,6 +677,23 @@ export function App() {
   const [propertyModalOpen, setPropertyModalOpen] = useState(false);
   const [editingProperty, setEditingProperty] =
     useState<PropertyListing | null>(null);
+  const [draftPropertyId, setDraftPropertyId] = useState<string>('');
+  const [signedImageUrls, setSignedImageUrls] = useState<Record<string, string>>(
+    {}
+  );
+  const [signedVideoUrls, setSignedVideoUrls] = useState<Record<string, string>>(
+    {}
+  );
+  const [isUploadingPropertyImage, setIsUploadingPropertyImage] =
+    useState(false);
+  const [isUploadingPropertyVideo, setIsUploadingPropertyVideo] =
+    useState(false);
+  const [propertyUploadError, setPropertyUploadError] = useState<string | null>(
+    null
+  );
+  const [propertyVideoError, setPropertyVideoError] = useState<string | null>(
+    null
+  );
   const [propForm, setPropForm] = useState({
     title: '',
     address: '',
@@ -656,6 +705,9 @@ export function App() {
     sqft: '2,500',
     status: 'Active' as PropertyListing['status'],
     HighlightTag: 'Luxury Listing',
+    image: '',
+    images: [] as string[],
+    video: '',
   });
 
   // 12. Leads Database Modal (Add / Edit Lead)
@@ -721,8 +773,141 @@ export function App() {
   const seenAutopilotEventIdsRef = useRef<Set<string>>(new Set());
   const autopilotInitializedRef = useRef(false);
   const [serverHasLlmKey, setServerHasLlmKey] = useState(false);
+  const [supabaseUserId, setSupabaseUserId] = useState<string | null>(
+    () => licenseSession?.supabaseUserId || null
+  );
+
   useEffect(() => {
-    if (!licenseSession) return;
+    void verifySupabaseClientSession();
+    supabase.auth.getUser().then(({ data }) => {
+      if (data?.user?.id) {
+        setSupabaseUserId(data.user.id);
+      }
+    });
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSupabaseUserId(session?.user?.id || null);
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!supabaseUserId) return;
+    let active = true;
+    hydratedFromServerRef.current = false;
+    loadUserCrmData(supabaseUserId)
+      .then((data) => {
+        if (!active) return;
+        setProperties(data.properties);
+        setHumanAgents(data.humanAgents);
+        setLeads(data.leads);
+        setReminders(data.reminders);
+        setScheduledMeetings(data.scheduledMeetings);
+        if (data.employees.length > 0) {
+          setEmployees(data.employees);
+        }
+      })
+      .catch((err) => {
+        console.warn('[Supabase Load]', err?.message || err);
+      })
+      .finally(() => {
+        if (active) hydratedFromServerRef.current = true;
+      });
+    return () => {
+      active = false;
+    };
+  }, [supabaseUserId]);
+
+  useEffect(() => {
+    if (!supabaseUserId) return;
+    const privateImagePaths = properties
+      .flatMap((p) => [p.image, ...(Array.isArray(p.images) ? p.images : [])])
+      .filter((img): img is string => isPrivateStoragePath(img));
+    const privateVideoPaths = properties
+      .map((p) => p.video)
+      .filter((vid): vid is string => isPrivateStoragePath(vid));
+
+    let active = true;
+    if (privateImagePaths.length > 0) {
+      getSignedUrlsForAppFiles(privateImagePaths)
+        .then((urlMap) => {
+          if (active && Object.keys(urlMap).length > 0) {
+            setSignedImageUrls((prev) => ({ ...prev, ...urlMap }));
+          }
+        })
+        .catch(() => {});
+    }
+    if (privateVideoPaths.length > 0) {
+      getSignedUrlsForAppVideos(privateVideoPaths)
+        .then((urlMap) => {
+          if (active && Object.keys(urlMap).length > 0) {
+            setSignedVideoUrls((prev) => ({ ...prev, ...urlMap }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [properties, supabaseUserId]);
+
+  const shareableProperties = useMemo<PropertyListing[]>(() => {
+    const resolveImageUrl = (raw?: string): string => {
+      const s = (raw || '').trim();
+      if (!s) return '';
+      if (!isPrivateStoragePath(s)) return s;
+      return signedImageUrls[s] || '';
+    };
+    const resolveVideoUrl = (raw?: string): string => {
+      const s = (raw || '').trim();
+      if (!s) return '';
+      if (!isPrivateStoragePath(s)) return s;
+      return signedVideoUrls[s] || '';
+    };
+
+    return properties.map((p) => {
+      const rawImgs =
+        Array.isArray(p.images) && p.images.length > 0
+          ? p.images
+          : p.image
+          ? [p.image]
+          : [];
+      const resolvedImgs = Array.from(
+        new Set(rawImgs.map((u) => resolveImageUrl(u)).filter(Boolean))
+      ).slice(0, 4);
+      const primaryImg = resolveImageUrl(p.image) || resolvedImgs[0] || '';
+      const resolvedVideo = resolveVideoUrl(p.video);
+      return {
+        ...p,
+        image: primaryImg,
+        images: resolvedImgs,
+        video: resolvedVideo,
+      };
+    });
+  }, [properties, signedImageUrls, signedVideoUrls]);
+
+  // Continuously sync resolved property inventory (with signed HTTPS photo & video URLs) to backend automation
+  useEffect(() => {
+    if (!Array.isArray(shareableProperties) || shareableProperties.length === 0) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetch('/api/whatsapp/sync-inventory', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({ properties: shareableProperties }),
+      }).catch(() => {});
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [shareableProperties, licenseSession?.token, licenseSession?.tenantId]);
+
+  useEffect(() => {
+    if (!licenseSession || supabaseUserId || licenseSession.supabaseUserId) return;
     hydratedFromServerRef.current = false;
     autopilotInitializedRef.current = false;
     seenServerLeadIdsRef.current = new Set();
@@ -764,10 +949,11 @@ export function App() {
       .finally(() => {
         hydratedFromServerRef.current = true;
       });
-  }, [licenseSession?.tenantId, licenseSession?.token]);
+  }, [licenseSession?.tenantId, licenseSession?.token, supabaseUserId]);
 
   // Persist changes to localStorage AND sync to Node/Express Backend (/api/brokerage/workspace)
   useEffect(() => {
+    if (supabaseUserId) return;
     localStorage.setItem('atelier_employees_v5', JSON.stringify(employees));
     localStorage.setItem('atelier_properties_v5', JSON.stringify(properties));
     localStorage.setItem('atelier_leads_v5', JSON.stringify(leads));
@@ -863,6 +1049,10 @@ export function App() {
               timeline: wl.timeline || '30 Days',
               propertyInterest: wl.propertyInterest,
               qualificationScore: wl.qualificationScore || 92,
+              tags: Array.isArray(wl.tags) ? wl.tags : undefined,
+              matchedRuleReasons: Array.isArray(wl.matchedRuleReasons)
+                ? wl.matchedRuleReasons
+                : undefined,
               status: 'AI Qualified',
               assignedEmployeeId: 'marcus',
               assignedHumanAgentId: humanAgents[0]?.id,
@@ -1620,14 +1810,22 @@ export function App() {
 
     try {
       const brokerageContext = {
-        properties: properties.map((p) => ({
+        properties: shareableProperties.map((p) => ({
+          id: p.id,
           title: p.title,
           address: p.address,
           neighborhood: p.neighborhood,
-          price: p.priceFormatted,
+          price: p.price,
+          priceFormatted: p.priceFormatted,
           beds: p.beds,
           baths: p.baths,
+          sqft: p.sqft,
           status: p.status,
+          highlightTag: p.HighlightTag,
+          showingSlots: p.showingSlots,
+          image: p.image,
+          images: p.images,
+          video: p.video,
         })),
         leads: leads.map((l) => ({
           name: l.name,
@@ -1698,6 +1896,15 @@ export function App() {
             `Added via chat with ${activeEmployee.name}.`,
         };
         setLeads((prev) => [newLead, ...prev]);
+        if (supabaseUserId) {
+          void createLeadInSupabase(supabaseUserId, newLead)
+            .then((saved) => {
+              setLeads((prev) =>
+                prev.map((l) => (l.id === newLead.id ? saved : l))
+              );
+            })
+            .catch(() => {});
+        }
         extraExecutionNote = `✅ Added "${newLead.name}" to the Leads & Clients Database.`;
         appendBotLog({
           employeeId: activeEmployee.id,
@@ -1731,6 +1938,15 @@ export function App() {
           showingSlots: ['Sat 2:00 PM', 'Sun 1:00 PM'],
         };
         setProperties((prev) => [newProp, ...prev]);
+        if (supabaseUserId) {
+          void createPropertyInSupabase(supabaseUserId, newProp)
+            .then((saved) => {
+              setProperties((prev) =>
+                prev.map((p) => (p.id === newProp.id ? saved : p))
+              );
+            })
+            .catch(() => {});
+        }
         extraExecutionNote = `✅ Added "${newProp.title}" (${newProp.priceFormatted}) to the Properties Database.`;
         appendBotLog({
           employeeId: activeEmployee.id,
@@ -1779,7 +1995,7 @@ export function App() {
           action.emailSubject ||
           (matchedHumanAgent
             ? `AI Lead & Showing Briefing for ${matchedHumanAgent.name}`
-            : 'Property Information from Atelier Estate');
+            : 'Property Information from Estate Flow Ai');
         const body = action.emailBody || data.reply || '';
 
         // Immediately execute real email send via Google OAuth OR verified Gmail SMTP
@@ -2086,7 +2302,7 @@ export function App() {
         employeeName: activeEmployee.name,
         recipientEmail: action.recipientEmail || leads[0]?.email || '',
         subject:
-          action.emailSubject || 'Property Information from Atelier Estate',
+          action.emailSubject || 'Property Information from Estate Flow Ai',
         body: action.emailBody || '',
       });
       return;
@@ -2352,6 +2568,15 @@ export function App() {
           htmlLink: finalLink,
         };
         setScheduledMeetings((prev) => [newMeetingRecord, ...prev]);
+        if (supabaseUserId) {
+          void createScheduledMeetingInSupabase(supabaseUserId, newMeetingRecord)
+            .then((saved) => {
+              setScheduledMeetings((prev) =>
+                prev.map((m) => (m.id === newMeetingRecord.id ? saved : m))
+              );
+            })
+            .catch(() => {});
+        }
 
         if (matchedLead) {
           setLeads((prev) =>
@@ -2365,6 +2590,12 @@ export function App() {
                 : l
             )
           );
+          if (supabaseUserId) {
+            void updateLeadInSupabase(supabaseUserId, matchedLead.id, {
+              status: 'Tour Scheduled',
+              lastContacted: 'Tour Scheduled just now',
+            }).catch(() => {});
+          }
         }
 
         appendBotLog({
@@ -2437,7 +2668,7 @@ export function App() {
       qualificationScore: 80,
     });
     const greeting =
-      'Hello! Thank you for calling Atelier Estate. This is Clara, the AI Receptionist. Are you calling about one of our properties or looking to schedule a showing?';
+      'Hello! Thank you for calling Estate Flow Ai. This is Clara, the AI Receptionist. Are you calling about one of our properties or looking to schedule a showing?';
     setCallTranscript([
       {
         id: `line-${Date.now()}`,
@@ -2641,6 +2872,9 @@ export function App() {
     const target = employees.find((e) => e.id === botId);
     const remaining = employees.filter((e) => e.id !== botId);
     setEmployees(remaining);
+    if (supabaseUserId) {
+      void deleteAiEmployeeInSupabase(supabaseUserId, botId).catch(() => {});
+    }
     if (selectedEmployeeId === botId && remaining[0]) {
       setSelectedEmployeeId(remaining[0].id);
     }
@@ -2668,24 +2902,29 @@ export function App() {
       .slice(0, 2);
 
     if (editingBotId) {
+      const updatedFields = {
+        name: newBotName.trim(),
+        role: newBotRole.trim(),
+        title: newBotRole.trim(),
+        specialty:
+          newBotSpecialty.trim() || 'Real Estate Operations & Client Support',
+        systemPrompt:
+          newBotPrompt.trim() ||
+          `You are ${newBotName.trim()}, ${newBotRole.trim()} at Estate Flow Ai. Help manage leads, properties, emails, and calls.`,
+      };
       setEmployees((prev) =>
-        prev.map((emp) =>
-          emp.id === editingBotId
-            ? {
-                ...emp,
-                name: newBotName.trim(),
-                role: newBotRole.trim(),
-                title: newBotRole.trim(),
-                avatarInitials: initials || emp.avatarInitials,
-                specialty:
-                  newBotSpecialty.trim() ||
-                  'Real Estate Operations & Client Support',
-                systemPrompt:
-                  newBotPrompt.trim() ||
-                  `You are ${newBotName.trim()}, ${newBotRole.trim()} at Atelier Estate. Help manage leads, properties, emails, and calls.`,
-              }
-            : emp
-        )
+        prev.map((emp) => {
+          if (emp.id !== editingBotId) return emp;
+          const nextEmp = {
+            ...emp,
+            ...updatedFields,
+            avatarInitials: initials || emp.avatarInitials,
+          };
+          if (supabaseUserId) {
+            void upsertAiEmployeeInSupabase(supabaseUserId, nextEmp).catch(() => {});
+          }
+          return nextEmp;
+        })
       );
       appendBotLog({
         employeeId: editingBotId,
@@ -2719,9 +2958,12 @@ export function App() {
         ],
         systemPrompt:
           newBotPrompt.trim() ||
-          `You are ${newBotName.trim()}, ${newBotRole.trim()} at Atelier Estate. Help manage leads, properties, emails, and calls.`,
+          `You are ${newBotName.trim()}, ${newBotRole.trim()} at Estate Flow Ai. Help manage leads, properties, emails, and calls.`,
       };
       setEmployees((prev) => [...prev, newEmp]);
+      if (supabaseUserId) {
+        void upsertAiEmployeeInSupabase(supabaseUserId, newEmp).catch(() => {});
+      }
       setChatHistories((prev) => ({
         ...prev,
         [id]: [
@@ -2749,6 +2991,13 @@ export function App() {
   // ============================================================================
   const openAddPropertyModal = () => {
     setEditingProperty(null);
+    const nextUuid =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `prop-${Date.now()}`;
+    setDraftPropertyId(nextUuid);
+    setPropertyUploadError(null);
+    setPropertyVideoError(null);
     setPropForm({
       title: '',
       address: '',
@@ -2760,12 +3009,23 @@ export function App() {
       sqft: '3,200',
       status: 'Active',
       HighlightTag: 'Exclusive Listing',
+      image: '',
+      images: [],
+      video: '',
     });
     setPropertyModalOpen(true);
   };
 
   const openEditPropertyModal = (prop: PropertyListing) => {
     setEditingProperty(prop);
+    setDraftPropertyId(prop.id);
+    setPropertyUploadError(null);
+    setPropertyVideoError(null);
+    const existingImages = Array.isArray(prop.images) && prop.images.length > 0
+      ? prop.images.slice(0, 4)
+      : prop.image
+      ? [prop.image]
+      : [];
     setPropForm({
       title: prop.title,
       address: prop.address,
@@ -2777,31 +3037,262 @@ export function App() {
       sqft: prop.sqft,
       status: prop.status,
       HighlightTag: prop.HighlightTag,
+      image: existingImages[0] || '',
+      images: existingImages,
+      video: prop.video || '',
     });
     setPropertyModalOpen(true);
   };
 
-  const handleSaveProperty = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!propForm.title.trim()) return;
-    const numericPrice =
-      Number(String(propForm.priceFormatted).replace(/[^0-9]/g, '')) || 1000000;
+  const handlePropertyImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const selectedFiles = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (selectedFiles.length === 0) return;
+    setPropertyUploadError(null);
+
+    const existingImages = propForm.images || [];
+    const remainingSlots = 4 - existingImages.length;
+    if (remainingSlots <= 0) {
+      setPropertyUploadError('Maximum 4 images allowed per property.');
+      return;
+    }
+
+    const filesToUpload = selectedFiles.slice(0, remainingSlots);
+    if (selectedFiles.length > remainingSlots) {
+      setPropertyUploadError(
+        `Only ${remainingSlots} image slot(s) remaining (max 4 per property).`
+      );
+    }
+
+    if (!supabaseUserId) {
+      filesToUpload.forEach((file) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            setPropForm((prev) => {
+              const next = [...(prev.images || []), reader.result as string].slice(0, 4);
+              return { ...prev, images: next, image: next[0] || '' };
+            });
+          }
+        };
+        reader.readAsDataURL(file);
+      });
+      return;
+    }
+
+    setIsUploadingPropertyImage(true);
+    try {
+      const itemId = editingProperty?.id || draftPropertyId || crypto.randomUUID();
+      const uploaded = await Promise.all(
+        filesToUpload.map((file) =>
+          uploadFileToAppBucket({
+            userId: supabaseUserId,
+            featureName: 'properties',
+            itemId,
+            file,
+          })
+        )
+      );
+
+      const newSignedMap: Record<string, string> = {};
+      const newPaths: string[] = [];
+      for (const res of uploaded) {
+        newPaths.push(res.path);
+        newSignedMap[res.path] = res.signedUrl;
+      }
+      setSignedImageUrls((prev) => ({ ...prev, ...newSignedMap }));
+
+      const nextImages = [...existingImages, ...newPaths].slice(0, 4);
+      const nextPrimary = nextImages[0] || '';
+      setPropForm((prev) => ({
+        ...prev,
+        images: nextImages,
+        image: nextPrimary,
+      }));
+
+      if (editingProperty) {
+        setProperties((prev) =>
+          prev.map((p) =>
+            p.id === editingProperty.id
+              ? { ...p, images: nextImages, image: nextPrimary }
+              : p
+          )
+        );
+        void updatePropertyInSupabase(supabaseUserId, editingProperty.id, {
+          images: nextImages,
+          image: nextPrimary,
+        }).catch(() => {});
+      }
+    } catch (err: any) {
+      setPropertyUploadError(
+        err?.message || 'Unable to upload image(s) to Supabase Storage.'
+      );
+    } finally {
+      setIsUploadingPropertyImage(false);
+    }
+  };
+
+  const handleRemovePropertyImageAt = async (indexToRemove: number) => {
+    const currentImages = propForm.images || [];
+    const targetPath = currentImages[indexToRemove];
+    const nextImages = currentImages.filter((_, idx) => idx !== indexToRemove);
+    const nextPrimary = nextImages[0] || '';
+
+    setPropertyUploadError(null);
+    setPropForm((prev) => ({
+      ...prev,
+      images: nextImages,
+      image: nextPrimary,
+    }));
+
+    if (targetPath && isPrivateStoragePath(targetPath)) {
+      try {
+        await deleteFileFromAppBucket(targetPath);
+      } catch (err: any) {
+        setPropertyUploadError(
+          err?.message || 'Unable to remove image from Storage.'
+        );
+      }
+    }
 
     if (editingProperty) {
       setProperties((prev) =>
         prev.map((p) =>
           p.id === editingProperty.id
+            ? { ...p, images: nextImages, image: nextPrimary }
+            : p
+        )
+      );
+      if (supabaseUserId) {
+        void updatePropertyInSupabase(supabaseUserId, editingProperty.id, {
+          images: nextImages,
+          image: nextPrimary,
+        }).catch(() => {});
+      }
+    }
+  };
+
+  const handlePropertyVideoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPropertyVideoError(null);
+
+    if (!supabaseUserId) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setPropForm((prev) => ({ ...prev, video: reader.result as string }));
+        }
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    setIsUploadingPropertyVideo(true);
+    try {
+      const itemId = editingProperty?.id || draftPropertyId || crypto.randomUUID();
+      const previousVideoPath = propForm.video;
+      const { path, signedUrl } = await uploadVideoToAppBucket({
+        userId: supabaseUserId,
+        featureName: 'properties',
+        itemId,
+        file,
+      });
+
+      if (previousVideoPath && isPrivateStoragePath(previousVideoPath)) {
+        void deleteVideoFromAppBucket(previousVideoPath).catch(() => {});
+      }
+
+      setSignedVideoUrls((prev) => ({ ...prev, [path]: signedUrl }));
+      setPropForm((prev) => ({ ...prev, video: path }));
+
+      if (editingProperty) {
+        setProperties((prev) =>
+          prev.map((p) =>
+            p.id === editingProperty.id ? { ...p, video: path } : p
+          )
+        );
+        void updatePropertyInSupabase(supabaseUserId, editingProperty.id, {
+          video: path,
+        }).catch(() => {});
+      }
+    } catch (err: any) {
+      setPropertyVideoError(
+        err?.message || 'Unable to upload video to Supabase Storage.'
+      );
+    } finally {
+      setIsUploadingPropertyVideo(false);
+    }
+  };
+
+  const handleRemovePropertyVideo = async () => {
+    const currentVideoPath = propForm.video;
+    setPropertyVideoError(null);
+    setPropForm((prev) => ({ ...prev, video: '' }));
+
+    if (currentVideoPath && isPrivateStoragePath(currentVideoPath)) {
+      try {
+        await deleteVideoFromAppBucket(currentVideoPath);
+      } catch (err: any) {
+        setPropertyVideoError(
+          err?.message || 'Unable to remove video from Storage.'
+        );
+      }
+    }
+
+    if (editingProperty) {
+      setProperties((prev) =>
+        prev.map((p) =>
+          p.id === editingProperty.id ? { ...p, video: '' } : p
+        )
+      );
+      if (supabaseUserId) {
+        void updatePropertyInSupabase(supabaseUserId, editingProperty.id, {
+          video: '',
+        }).catch(() => {});
+      }
+    }
+  };
+
+  const handleSaveProperty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!propForm.title.trim()) return;
+    const numericPrice =
+      Number(String(propForm.priceFormatted).replace(/[^0-9]/g, '')) || 1000000;
+    const cleanImages = (propForm.images || []).filter(Boolean).slice(0, 4);
+    const primaryImage = cleanImages[0] || propForm.image || '';
+
+    if (editingProperty) {
+      const patch = {
+        ...propForm,
+        image: primaryImage,
+        images: cleanImages,
+        video: propForm.video || '',
+        price: numericPrice,
+      };
+      setProperties((prev) =>
+        prev.map((p) =>
+          p.id === editingProperty.id
             ? {
                 ...p,
-                ...propForm,
-                price: numericPrice,
+                ...patch,
               }
             : p
         )
       );
+      if (supabaseUserId) {
+        void updatePropertyInSupabase(supabaseUserId, editingProperty.id, patch).catch(
+          () => {}
+        );
+      }
     } else {
       const newListing: PropertyListing = {
-        id: `prop-${Date.now()}`,
+        id: draftPropertyId || `prop-${Date.now()}`,
         title: propForm.title.trim(),
         address: propForm.address.trim() || '100 Park Avenue',
         neighborhood: propForm.neighborhood.trim() || 'Prime District',
@@ -2811,17 +3302,43 @@ export function App() {
         baths: Number(propForm.baths) || 3,
         sqft: propForm.sqft || '2,500',
         status: propForm.status,
-        image: properties[0]?.image || '',
+        image: primaryImage,
+        images: cleanImages,
+        video: propForm.video || '',
         HighlightTag: propForm.HighlightTag || 'New Listing',
         showingSlots: ['Sat 1:00 PM', 'Sun 3:00 PM'],
       };
       setProperties((prev) => [newListing, ...prev]);
+      if (supabaseUserId) {
+        void createPropertyInSupabase(supabaseUserId, newListing)
+          .then((saved) => {
+            setProperties((prev) =>
+              prev.map((p) => (p.id === newListing.id ? saved : p))
+            );
+          })
+          .catch(() => {});
+      }
     }
     setPropertyModalOpen(false);
   };
 
   const handleDeleteProperty = (id: string) => {
+    const target = properties.find((p) => p.id === id);
     setProperties((prev) => prev.filter((p) => p.id !== id));
+    if (target) {
+      const allImages = Array.from(
+        new Set([target.image, ...(Array.isArray(target.images) ? target.images : [])])
+      ).filter((img): img is string => isPrivateStoragePath(img));
+      for (const imgPath of allImages) {
+        void deleteFileFromAppBucket(imgPath).catch(() => {});
+      }
+      if (target.video && isPrivateStoragePath(target.video)) {
+        void deleteVideoFromAppBucket(target.video).catch(() => {});
+      }
+    }
+    if (supabaseUserId) {
+      void deletePropertyInSupabase(supabaseUserId, id).catch(() => {});
+    }
   };
 
   // ============================================================================
@@ -2861,22 +3378,30 @@ export function App() {
     setLeadModalOpen(true);
   };
 
-  const handleSaveLead = (e: React.FormEvent) => {
+  const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadForm.name.trim()) return;
 
     if (editingLead) {
+      const patch = {
+        ...leadForm,
+        lastContacted: 'Updated just now',
+      };
       setLeads((prev) =>
         prev.map((l) =>
           l.id === editingLead.id
             ? {
                 ...l,
-                ...leadForm,
-                lastContacted: 'Updated just now',
+                ...patch,
               }
             : l
         )
       );
+      if (supabaseUserId) {
+        void updateLeadInSupabase(supabaseUserId, editingLead.id, patch).catch(
+          () => {}
+        );
+      }
     } else {
       const created: ClientLead = {
         id: `lead-${Date.now()}`,
@@ -2897,6 +3422,15 @@ export function App() {
         notes: leadForm.notes.trim() || 'Added to CRM.',
       };
       setLeads((prev) => [created, ...prev]);
+      if (supabaseUserId) {
+        void createLeadInSupabase(supabaseUserId, created)
+          .then((saved) => {
+            setLeads((prev) =>
+              prev.map((l) => (l.id === created.id ? saved : l))
+            );
+          })
+          .catch(() => {});
+      }
     }
     setLeadModalOpen(false);
   };
@@ -2904,6 +3438,9 @@ export function App() {
   const handleDeleteLead = (id: string) => {
     setLeads((prev) => prev.filter((l) => l.id !== id));
     setSelectedLeadIds((prev) => prev.filter((sid) => sid !== id));
+    if (supabaseUserId) {
+      void deleteLeadInSupabase(supabaseUserId, id).catch(() => {});
+    }
   };
 
   // ============================================================================
@@ -2930,7 +3467,7 @@ export function App() {
     setReminderModalOpen(true);
   };
 
-  const handleSaveReminder = (e: React.FormEvent) => {
+  const handleSaveReminder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reminderForm.taskTitle.trim() || !reminderForm.leadName.trim()) return;
 
@@ -2990,18 +3527,37 @@ export function App() {
     };
 
     setReminders((prev) => [newReminder, ...prev]);
+    if (supabaseUserId) {
+      void createReminderInSupabase(supabaseUserId, newReminder)
+        .then((saved) => {
+          setReminders((prev) =>
+            prev.map((r) => (r.id === newReminder.id ? saved : r))
+          );
+        })
+        .catch(() => {});
+    }
     setReminderModalOpen(false);
     setLeadsSubTab('dashboard');
   };
 
   const handleToggleReminderComplete = (id: string) => {
+    const existing = reminders.find((r) => r.id === id);
+    const nextCompleted = existing ? !existing.completed : true;
     setReminders((prev) =>
       prev.map((r) => (r.id === id ? { ...r, completed: !r.completed } : r))
     );
+    if (supabaseUserId) {
+      void updateReminderInSupabase(supabaseUserId, id, {
+        completed: nextCompleted,
+      }).catch(() => {});
+    }
   };
 
   const handleDeleteReminder = (id: string) => {
     setReminders((prev) => prev.filter((r) => r.id !== id));
+    if (supabaseUserId) {
+      void deleteReminderInSupabase(supabaseUserId, id).catch(() => {});
+    }
   };
 
   const handleRunReminderWithAi = (rem: LeadReminder) => {
@@ -3010,6 +3566,11 @@ export function App() {
     setReminders((prev) =>
       prev.map((r) => (r.id === rem.id ? { ...r, completed: true } : r))
     );
+    if (supabaseUserId) {
+      void updateReminderInSupabase(supabaseUserId, rem.id, {
+        completed: true,
+      }).catch(() => {});
+    }
     handleSendChat(
       `Execute scheduled follow-up task for ${rem.leadName} (${rem.leadEmail}) via ${rem.channel}: "${rem.taskTitle}" regarding "${rem.propertyInterest}".`
     );
@@ -3024,6 +3585,21 @@ export function App() {
         ? prev.map((a) => (a.id === agent.id ? agent : a))
         : [agent, ...prev]
     );
+    if (supabaseUserId) {
+      if (isEdit) {
+        void updateHumanAgentInSupabase(supabaseUserId, agent.id, agent).catch(
+          () => {}
+        );
+      } else {
+        void createHumanAgentInSupabase(supabaseUserId, agent)
+          .then((saved) => {
+            setHumanAgents((prev) =>
+              prev.map((a) => (a.id === agent.id ? saved : a))
+            );
+          })
+          .catch(() => {});
+      }
+    }
     appendBotLog({
       employeeId: 'aria',
       category: 'HUMAN_AGENT_HANDOFF',
@@ -3036,6 +3612,9 @@ export function App() {
 
   const handleDeleteHumanAgent = (id: string) => {
     setHumanAgents((prev) => prev.filter((a) => a.id !== id));
+    if (supabaseUserId) {
+      void deleteHumanAgentInSupabase(supabaseUserId, id).catch(() => {});
+    }
   };
 
   const handleConnectAgentCalendarOAuth = async (agent: HumanAgent) => {
@@ -3508,6 +4087,15 @@ export function App() {
       htmlLink: finalLink,
     };
     setScheduledMeetings((prev) => [newMeetingRecord, ...prev]);
+    if (supabaseUserId) {
+      void createScheduledMeetingInSupabase(supabaseUserId, newMeetingRecord)
+        .then((saved) => {
+          setScheduledMeetings((prev) =>
+            prev.map((m) => (m.id === newMeetingRecord.id ? saved : m))
+          );
+        })
+        .catch(() => {});
+    }
 
     if (matchedLead) {
       setLeads((prev) =>
@@ -3521,6 +4109,12 @@ export function App() {
             : l
         )
       );
+      if (supabaseUserId) {
+        void updateLeadInSupabase(supabaseUserId, matchedLead.id, {
+          status: 'Tour Scheduled',
+          lastContacted: 'Tour Scheduled just now',
+        }).catch(() => {});
+      }
     }
 
     setHumanAgents((prev) =>
@@ -3534,6 +4128,12 @@ export function App() {
           : a
       )
     );
+    if (supabaseUserId) {
+      void updateHumanAgentInSupabase(supabaseUserId, agent.id, {
+        calendarConnected: true,
+        lastContactedByAi: `Showing assigned for ${leadName}`,
+      }).catch(() => {});
+    }
 
     appendBotLog({
       employeeId: 'maya',
@@ -3620,7 +4220,7 @@ export function App() {
           id: b.id,
           subject: b.title,
           snippet: b.detail,
-          from: googleEmail || 'Atelier Estate Desk',
+          from: googleEmail || 'Estate Flow Ai Desk',
           date: b.timestamp,
         }));
 
@@ -3757,7 +4357,9 @@ export function App() {
       lead.name.toLowerCase().includes(q) ||
       lead.email.toLowerCase().includes(q) ||
       lead.propertyInterest.toLowerCase().includes(q) ||
-      lead.source.toLowerCase().includes(q);
+      lead.source.toLowerCase().includes(q) ||
+      (Array.isArray(lead.tags) &&
+        lead.tags.some((t) => t.toLowerCase().includes(q)));
     return matchesStatus && matchesQuery;
   });
 
@@ -3777,6 +4379,7 @@ export function App() {
       'Source',
       'Status',
       'Qualification Score',
+      'Tags',
       'Budget',
       'Timeline',
       'Property Interest',
@@ -3801,6 +4404,7 @@ export function App() {
         lead.source,
         lead.status,
         lead.qualificationScore,
+        Array.isArray(lead.tags) ? lead.tags.join('; ') : '',
         lead.budget,
         lead.timeline,
         lead.propertyInterest,
@@ -3918,6 +4522,12 @@ export function App() {
           : l
       )
     );
+    if (supabaseUserId) {
+      void bulkUpdateLeadsInSupabase(supabaseUserId, validSelectedLeadIds, {
+        status: bulkStatusValue,
+        lastContacted: `Status set to ${bulkStatusValue} (Bulk Action)`,
+      }).catch(() => {});
+    }
     appendBotLog({
       employeeId: 'marcus',
       category: 'AI_TASK',
@@ -3952,6 +4562,12 @@ export function App() {
             : l
         )
       );
+      if (supabaseUserId) {
+        void bulkUpdateLeadsInSupabase(supabaseUserId, validSelectedLeadIds, {
+          assignedHumanAgentId: targetHuman.id,
+          lastContacted: `Assigned to ${targetHuman.name} (Bulk Action)`,
+        }).catch(() => {});
+      }
       appendBotLog({
         employeeId: 'marcus',
         category: 'HUMAN_AGENT_HANDOFF',
@@ -3977,6 +4593,12 @@ export function App() {
             : l
         )
       );
+      if (supabaseUserId) {
+        void bulkUpdateLeadsInSupabase(supabaseUserId, validSelectedLeadIds, {
+          assignedEmployeeId: targetAi.id,
+          lastContacted: `Assigned to AI ${targetAi.name} (Bulk Action)`,
+        }).catch(() => {});
+      }
       appendBotLog({
         employeeId: targetAi.id,
         category: 'AI_TASK',
@@ -3996,6 +4618,11 @@ export function App() {
     const count = validSelectedLeadIds.length;
     const idSet = new Set(validSelectedLeadIds);
     setLeads((prev) => prev.filter((l) => !idSet.has(l.id)));
+    if (supabaseUserId) {
+      void bulkDeleteLeadsInSupabase(supabaseUserId, validSelectedLeadIds).catch(
+        () => {}
+      );
+    }
     setSelectedLeadIds([]);
     setConfirmBulkDelete(false);
     appendBotLog({
@@ -4011,6 +4638,9 @@ export function App() {
 
   const handleUnlockSuccess = (session: ActiveLicenseSession) => {
     setLicenseSession(session);
+    if (session.supabaseUserId) {
+      setSupabaseUserId(session.supabaseUserId);
+    }
     localStorage.setItem('atelier_license_session_v1', JSON.stringify(session));
     if (session.token) {
       localStorage.setItem('atelier_license_token_v1', session.token);
@@ -4030,8 +4660,10 @@ export function App() {
 
   const handleLockSystemNow = () => {
     setLicenseSession(null);
+    setSupabaseUserId(null);
     localStorage.removeItem('atelier_license_session_v1');
     localStorage.removeItem('atelier_license_token_v1');
+    void signOutSupabase().catch(() => {});
     void fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     setShowPublicLandingPage(true);
   };
@@ -4086,11 +4718,11 @@ export function App() {
         {/* Top Brand Lockup */}
         <div className="px-5 py-4 border-b border-zinc-800/80 flex items-center gap-3">
           <div className="w-8 h-8 rounded-lg bg-white text-zinc-950 flex items-center justify-center font-serif font-semibold text-sm shrink-0">
-            AE
+            EF
           </div>
           <div className="min-w-0">
             <div className="text-[13px] font-semibold text-white leading-tight truncate">
-              Atelier Estate
+              Estate Flow Ai
             </div>
             <div className="text-[11px] text-zinc-400 truncate">
               {licenseSession.agencyName}
@@ -4380,7 +5012,7 @@ export function App() {
           ) : (
             <div className="flex items-center gap-2 text-xs min-w-0">
               <span className="text-zinc-400 whitespace-nowrap">
-                Atelier Estate
+                Estate Flow Ai
               </span>
               <span className="text-zinc-300" aria-hidden="true">
                 /
@@ -4843,18 +5475,67 @@ export function App() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {properties.map((prop) => (
+                  {properties.map((prop) => {
+                    const propImages =
+                      Array.isArray(prop.images) && prop.images.length > 0
+                        ? prop.images.slice(0, 4)
+                        : prop.image
+                        ? [prop.image]
+                        : [];
+                    const coverRaw = propImages[0] || '';
+                    const coverSrc = isPrivateStoragePath(coverRaw)
+                      ? signedImageUrls[coverRaw] || ''
+                      : coverRaw;
+                    const videoSrc =
+                      prop.video && isPrivateStoragePath(prop.video)
+                        ? signedVideoUrls[prop.video] || ''
+                        : prop.video || '';
+
+                    return (
                     <div
                       key={prop.id}
                       className="group border border-zinc-200/80 rounded-xl overflow-hidden bg-white hover:border-zinc-300 transition-colors flex flex-col justify-between"
                     >
                     <div>
-                      {prop.image && (
+                      {coverSrc && (
                         <div className="aspect-[16/10] w-full bg-zinc-100 relative overflow-hidden">
                           <img
-                            src={prop.image}
+                            src={coverSrc}
                             alt={prop.title}
                             className="w-full h-full object-cover group-hover:scale-103 transition duration-500"
+                          />
+                          {propImages.length > 1 && (
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-zinc-950/75 text-white text-[10px] font-mono">
+                              {propImages.length} Photos
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {propImages.length > 1 && (
+                        <div className="grid grid-cols-4 gap-1 px-2 pt-2">
+                          {propImages.map((imgPath, idx) => {
+                            const thumbSrc = isPrivateStoragePath(imgPath)
+                              ? signedImageUrls[imgPath] || ''
+                              : imgPath;
+                            if (!thumbSrc) return null;
+                            return (
+                              <img
+                                key={`${prop.id}-thumb-${idx}`}
+                                src={thumbSrc}
+                                alt={`${prop.title} ${idx + 1}`}
+                                className="w-full h-11 object-cover rounded border border-zinc-200/80"
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                      {videoSrc && (
+                        <div className="px-5 pt-3">
+                          <video
+                            src={videoSrc}
+                            controls
+                            preload="metadata"
+                            className="w-full rounded-lg border border-zinc-200 bg-zinc-950 max-h-40"
                           />
                         </div>
                       )}
@@ -4931,7 +5612,8 @@ export function App() {
                       )}
                     </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -5021,6 +5703,12 @@ export function App() {
                           : l
                       )
                     );
+                    if (supabaseUserId) {
+                      void updateLeadInSupabase(supabaseUserId, leadId, {
+                        status: newStatus,
+                        lastContacted: `Moved to ${newStatus} just now`,
+                      }).catch(() => {});
+                    }
                     if (targetLead) {
                       appendBotLog({
                         employeeId: 'marcus',
@@ -5467,6 +6155,12 @@ export function App() {
                               <td className="py-3.5 px-4">
                                 <div className="flex flex-col items-start gap-1">
                                   <span
+                                    title={
+                                      Array.isArray(lead.matchedRuleReasons) &&
+                                      lead.matchedRuleReasons.length > 0
+                                        ? `Rules: ${lead.matchedRuleReasons.join(' · ')}`
+                                        : undefined
+                                    }
                                     className={`font-mono font-semibold text-xs tabular-nums ${
                                       lead.qualificationScore >= 90
                                         ? 'text-emerald-700'
@@ -5477,6 +6171,24 @@ export function App() {
                                   >
                                     {lead.qualificationScore}/100
                                   </span>
+                                  {Array.isArray(lead.tags) &&
+                                    lead.tags.length > 0 && (
+                                      <div className="flex flex-wrap gap-1 max-w-[180px]">
+                                        {lead.tags.slice(0, 3).map((tag) => (
+                                          <button
+                                            key={tag}
+                                            type="button"
+                                            onClick={() =>
+                                              setLeadSearchQuery(tag)
+                                            }
+                                            title={`Filter leads tagged "${tag}"`}
+                                            className="rounded border border-zinc-200 bg-[#FAF9F7] hover:bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-700 whitespace-nowrap cursor-pointer"
+                                          >
+                                            {tag}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
                                   {lead.aiAnalysis && (
                                     <button
                                       type="button"
@@ -5816,7 +6528,7 @@ export function App() {
         {activeTab === 'lead_intake' && (
           <LeadIntakeAndWhatsAppView
             leads={leads}
-            properties={properties}
+            properties={shareableProperties}
             llmSettings={llmSettings}
             googleEmail={googleEmail}
             googleToken={googleToken}
@@ -5831,8 +6543,22 @@ export function App() {
                   ? prev
                   : [newLead, ...prev]
               );
+              if (supabaseUserId) {
+                void createLeadInSupabase(supabaseUserId, newLead)
+                  .then((saved) => {
+                    setLeads((prev) =>
+                      prev.map((l) => (l.id === newLead.id ? saved : l))
+                    );
+                  })
+                  .catch(() => {});
+              }
             }}
             onLeadMatched={(leadId, updates) => {
+              const target = leads.find((l) => l.id === leadId);
+              const nextStatus =
+                target && target.status === 'Unqualified'
+                  ? 'AI Qualified'
+                  : target?.status;
               setLeads((prev) =>
                 prev.map((l) =>
                   l.id === leadId
@@ -5841,6 +6567,12 @@ export function App() {
                         qualificationScore: updates.qualificationScore,
                         matchedProperties: updates.matchedProperties,
                         suggestedReply: updates.suggestedReply,
+                        tags:
+                          updates.tags !== undefined ? updates.tags : l.tags,
+                        matchedRuleReasons:
+                          updates.matchedRuleReasons !== undefined
+                            ? updates.matchedRuleReasons
+                            : l.matchedRuleReasons,
                         status:
                           l.status === 'Unqualified'
                             ? 'AI Qualified'
@@ -5849,6 +6581,16 @@ export function App() {
                     : l
                 )
               );
+              if (supabaseUserId) {
+                void updateLeadInSupabase(supabaseUserId, leadId, {
+                  qualificationScore: updates.qualificationScore,
+                  matchedProperties: updates.matchedProperties,
+                  suggestedReply: updates.suggestedReply,
+                  tags: updates.tags,
+                  matchedRuleReasons: updates.matchedRuleReasons,
+                  status: nextStatus,
+                }).catch(() => {});
+              }
             }}
             onLogActivity={(entry) => {
               appendBotLog({
@@ -6030,7 +6772,7 @@ export function App() {
             </div>
             <form
               onSubmit={handleSaveProperty}
-              className="p-5 space-y-3 text-xs"
+              className="p-5 space-y-3 text-xs max-h-[80vh] overflow-y-auto"
             >
               <div>
                 <label className="block font-medium text-zinc-700 mb-1">
@@ -6164,6 +6906,127 @@ export function App() {
                     className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg focus:outline-none focus:border-zinc-950"
                   />
                 </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-medium text-zinc-700">
+                    Property Images (Up to 4)
+                  </label>
+                  <span className="text-[11px] text-zinc-500 tabular-nums">
+                    {(propForm.images || []).length}/4
+                  </span>
+                </div>
+                {(propForm.images || []).length > 0 && (
+                  <div className="mb-2 grid grid-cols-4 gap-2">
+                    {(propForm.images || []).map((imgPath, idx) => {
+                      const previewSrc = isPrivateStoragePath(imgPath)
+                        ? signedImageUrls[imgPath] || ''
+                        : imgPath;
+                      return (
+                        <div
+                          key={`${imgPath}-${idx}`}
+                          className="relative rounded-lg border border-zinc-200 bg-[#FAF9F7] overflow-hidden"
+                        >
+                          {previewSrc ? (
+                            <img
+                              src={previewSrc}
+                              alt={`Property ${idx + 1}`}
+                              className="w-full h-14 object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-14 flex items-center justify-center text-[10px] text-zinc-400">
+                              Loading...
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePropertyImageAt(idx)}
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-zinc-950/75 text-white text-[11px] flex items-center justify-center hover:bg-rose-600 cursor-pointer"
+                            title="Remove Image"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  disabled={
+                    isUploadingPropertyImage ||
+                    (propForm.images || []).length >= 4
+                  }
+                  onChange={handlePropertyImageUpload}
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg text-xs text-zinc-700 file:mr-3 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-medium file:bg-zinc-950 file:text-white hover:file:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                />
+                {isUploadingPropertyImage && (
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Uploading image(s) to app-files...
+                  </p>
+                )}
+                {propertyUploadError && (
+                  <p className="mt-1 text-[11px] text-rose-600">
+                    {propertyUploadError}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-medium text-zinc-700 mb-1">
+                  Property Video (Walkthrough)
+                </label>
+                {propForm.video && (
+                  <div className="mb-2 space-y-1.5 p-2 rounded-lg border border-zinc-200 bg-[#FAF9F7]">
+                    {(isPrivateStoragePath(propForm.video)
+                      ? Boolean(signedVideoUrls[propForm.video])
+                      : true) && (
+                      <video
+                        src={
+                          isPrivateStoragePath(propForm.video)
+                            ? signedVideoUrls[propForm.video]
+                            : propForm.video
+                        }
+                        controls
+                        preload="metadata"
+                        className="w-full rounded border border-zinc-200 bg-zinc-950 max-h-36"
+                      />
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-zinc-600 truncate">
+                        {isPrivateStoragePath(propForm.video)
+                          ? propForm.video.split('/').pop()
+                          : 'Selected video'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleRemovePropertyVideo}
+                        className="px-2 py-1 rounded text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                      >
+                        Remove Video
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <input
+                  type="file"
+                  accept="video/*"
+                  disabled={isUploadingPropertyVideo}
+                  onChange={handlePropertyVideoUpload}
+                  className="w-full px-3 py-2 border border-zinc-300 bg-[#FAF9F7] rounded-lg text-xs text-zinc-700 file:mr-3 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-medium file:bg-zinc-950 file:text-white hover:file:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                />
+                {isUploadingPropertyVideo && (
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Uploading video to app-videos...
+                  </p>
+                )}
+                {propertyVideoError && (
+                  <p className="mt-1 text-[11px] text-rose-600">
+                    {propertyVideoError}
+                  </p>
+                )}
               </div>
               <div className="pt-3 flex justify-end gap-2">
                 <button

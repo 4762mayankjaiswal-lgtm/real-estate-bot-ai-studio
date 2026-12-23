@@ -205,6 +205,9 @@ type CachedEmailSummary = {
   snippet: string;
   date: string;
   messageId?: string;
+  labelIds?: string[];
+  hasListUnsubscribe?: boolean;
+  isBulkPrecedence?: boolean;
 };
 
 type CachedInboxPayload = {
@@ -906,7 +909,7 @@ export async function sendEmailViaNangoProxy(
       headers: proxyHeaders,
       body: {
         message: {
-          subject: params.subject || 'Message from Atelier Estate',
+          subject: params.subject || 'Message from Estate Flow Ai',
           body: {
             contentType: 'Text',
             content: params.body || '',
@@ -937,7 +940,7 @@ export async function sendEmailViaNangoProxy(
   const fromAddr = conn.email || conn.accountHandle || 'me';
   const lines = [
     `To: ${params.to.trim()}`,
-    `Subject: ${params.subject || 'Message from Atelier Estate'}`,
+    `Subject: ${params.subject || 'Message from Estate Flow Ai'}`,
     'Content-Type: text/plain; charset="UTF-8"',
     'MIME-Version: 1.0',
   ];
@@ -1209,7 +1212,7 @@ export async function fetchInboxViaNangoProxy(
           const mResp = await nangoApiFetch(
             `/proxy/gmail/v1/users/me/messages/${encodeURIComponent(
               r.id
-            )}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID`,
+            )}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence`,
             { headers: proxyHeaders, timeoutMs: 7000 }
           );
           if (mResp.status === 429) {
@@ -1226,6 +1229,7 @@ export async function fetchInboxViaNangoProxy(
           const getHeader = (n: string) =>
             headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value ||
             '';
+          const precedence = getHeader('Precedence').toLowerCase();
           const summary: CachedEmailSummary = {
             id: String(mResp.data.id || r.id),
             threadId: String(mResp.data.threadId || r.threadId || r.id),
@@ -1234,6 +1238,14 @@ export async function fetchInboxViaNangoProxy(
             snippet: String(mResp.data.snippet || ''),
             date: getHeader('Date') || '',
             messageId: getHeader('Message-ID') || undefined,
+            labelIds: Array.isArray(mResp.data.labelIds)
+              ? mResp.data.labelIds.map((l: unknown) => String(l))
+              : undefined,
+            hasListUnsubscribe: Boolean(getHeader('List-Unsubscribe')),
+            isBulkPrecedence:
+              precedence.includes('bulk') ||
+              precedence.includes('list') ||
+              precedence.includes('junk'),
           };
           putMessageMetaCache(`${tenantId}:${r.id}`, summary);
           return summary;
@@ -2767,7 +2779,7 @@ export function registerNangoRoutes(
           const adminSession = {
             tenantId: 'admin_default',
             role: 'ADMIN' as const,
-            agencyName: `${portalState.settings.brandName || 'Atelier Estate AI'} (Admin)`,
+            agencyName: `${portalState.settings.brandName || 'Estate Flow Ai'} (Admin)`,
             clientName: profile.name || 'Brokerage Owner',
             clientEmail: cleanEmail,
             licenseKey: portalState.masterAdminKey,

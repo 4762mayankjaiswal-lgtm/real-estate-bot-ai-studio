@@ -9,6 +9,7 @@ import {
   resolveRequestTenant,
   deriveTenantIdFromLicense,
   signTenantSession,
+  verifyTenantSessionToken,
   setTenantSessionCookie,
   clearTenantSessionCookie,
   loadTenantVault,
@@ -43,6 +44,18 @@ import {
   registerLeadIntakeAndWhatsAppRoutes,
   ensureAllPairedWhatsAppSessionsAtBoot,
 } from './server/leadIntakeWhatsappRouter';
+import {
+  getWhatsAppQrState,
+  sendWhatsAppQrMessage,
+  sendWhatsAppQrMediaMessages,
+} from './server/whatsappQrService';
+import {
+  collectMediaForProperties,
+  ensureReplyIncludesPropertyDetails,
+  isPropertyInquiryMessage,
+  matchPropertiesWithFullDetails,
+  selectPropertiesForInquiry,
+} from './server/propertyDetailsHelper';
 import { registerInstagramChannelRoutes } from './server/instagramChannelRouter';
 import { registerFacebookChannelRoutes } from './server/facebookChannelRouter';
 import {
@@ -70,6 +83,7 @@ import {
   getResolvedAppUrl,
   isAllowedRequestOrigin,
 } from './server/oauthHelpers';
+import { verifySupabaseConnection } from './server/supabaseService';
 
 const PORT = 3000;
 const VAULT_DIR = path.join(process.cwd(), '.vault');
@@ -1293,7 +1307,7 @@ async function startServer() {
       (cleanProvider === 'resend' ? defaultResendFrom : '')
     ).trim();
 
-    const cleanName = (fromName || 'Atelier Estate').trim();
+    const cleanName = (fromName || 'Estate Flow Ai').trim();
 
     if (!cleanKey) {
       return res.status(400).json({
@@ -1512,7 +1526,7 @@ async function startServer() {
     if (activeProvider === 'nango' && nangoEmailConn) {
       const sentNango = await sendEmailViaNangoProxy(tenant.tenantId, {
         to: to.trim(),
-        subject: subject || 'Message from Atelier Estate',
+        subject: subject || 'Message from Estate Flow Ai',
         body: body || '',
       });
       if (sentNango.ok) {
@@ -1544,7 +1558,7 @@ async function startServer() {
       const resendFromEmail =
         getSecretPlain('RESEND_FROM_EMAIL') || 'onboarding@resend.dev';
       const resendFromName =
-        getSecretPlain('RESEND_FROM_NAME') || 'Atelier Estate';
+        getSecretPlain('RESEND_FROM_NAME') || 'Estate Flow Ai';
 
       if (!resendKey) {
         return res.status(400).json({
@@ -1568,7 +1582,7 @@ async function startServer() {
           body: JSON.stringify({
             from: fromHeader,
             to: [to.trim()],
-            subject: subject || 'Message from Atelier Estate',
+            subject: subject || 'Message from Estate Flow Ai',
             text: body || '',
           }),
         });
@@ -1607,7 +1621,7 @@ async function startServer() {
       const brevoKey = getSecretPlain('BREVO_API_KEY');
       const brevoFromEmail = getSecretPlain('BREVO_FROM_EMAIL');
       const brevoFromName =
-        getSecretPlain('BREVO_FROM_NAME') || 'Atelier Estate';
+        getSecretPlain('BREVO_FROM_NAME') || 'Estate Flow Ai';
 
       if (!brevoKey || !brevoFromEmail) {
         return res.status(400).json({
@@ -1631,7 +1645,7 @@ async function startServer() {
               email: brevoFromEmail,
             },
             to: [{ email: to.trim() }],
-            subject: subject || 'Message from Atelier Estate',
+            subject: subject || 'Message from Estate Flow Ai',
             textContent: body || '',
           }),
         });
@@ -1691,7 +1705,7 @@ async function startServer() {
       const info = await transporter.sendMail({
         from: smtpUser,
         to: to.trim(),
-        subject: subject || 'Message from Atelier Estate',
+        subject: subject || 'Message from Estate Flow Ai',
         text: body || '',
       });
 
@@ -2070,7 +2084,7 @@ async function startServer() {
               channelId: toolId,
               accountHandle: verifiedHandle,
               recipient: '+13105550199',
-              messageBody: `Atelier Estate CRM live webhook verification ping for ${verifiedHandle}`,
+              messageBody: `Estate Flow Ai CRM live webhook verification ping for ${verifiedHandle}`,
               timestamp: new Date().toISOString(),
             }),
           });
@@ -3640,7 +3654,7 @@ async function startServer() {
           )}\n`
         : '';
 
-    const systemInstruction = `You are ${employeeName} (${employeeRole}) at Atelier Estate Brokerage.
+    const systemInstruction = `You are ${employeeName} (${employeeRole}) at Estate Flow Ai Brokerage.
 Persona & Instructions: ${systemPrompt || 'Helpful, concise, action-oriented AI employee.'}
 
 CRITICAL HONESTY & TOOL EXECUTION RULES:
@@ -3651,6 +3665,7 @@ CRITICAL HONESTY & TOOL EXECUTION RULES:
 5. When the user asks to send an SMS or WhatsApp message, set proposedAction.actionType = "WEBHOOK_OR_SMS_DISPATCH" and fill in "targetChannel" ("telnyx" or "whatsapp"), "recipientPhoneOrHandle", and "smsOrPostBody".
 6. When the user asks to add a lead, set proposedAction.actionType = "DB_ADD_LEAD". When the user asks to add a property, set proposedAction.actionType = "DB_ADD_PROPERTY".
 7. When the user asks to contact, brief, or schedule a meeting with one of our HUMAN REAL ESTATE AGENTS, set proposedAction.actionType = "CONTACT_HUMAN_AGENT" and fill in "humanAgentName", "humanAgentEmail", "humanAgentPhone", "emailSubject", "emailBody", and (if scheduling) "eventSummary", "eventStartIso", "eventDurationMinutes", and "attendeeEmail".
+8. WHENEVER the user asks about ANY property (or asks to email/WhatsApp/message a property to someone), ALWAYS include ALL available details of that property from the Brokerage Database Context (title, highlight tag, status, full address, neighborhood, price, beds, baths, sqft, available showing slots) PLUS all photo URLs and the walkthrough video URL inside "reply" (and inside "emailBody" / "smsOrPostBody" if dispatching).
 ${nangoToolsPromptBlock}
 Return ONLY a JSON object with this exact structure:
 {
@@ -3880,7 +3895,7 @@ User Request:
           proposed.actionType = 'GMAIL_SEND';
           proposed.recipientEmail = proposed.recipientEmail || emailMatch[1];
           proposed.emailSubject =
-            proposed.emailSubject || 'Follow-Up from Atelier Estate';
+            proposed.emailSubject || 'Follow-Up from Estate Flow Ai';
           proposed.emailBody =
             proposed.emailBody || parsed.reply || String(taskPrompt);
         }
@@ -3900,6 +3915,57 @@ User Request:
       };
 
       let finalReply = parsed.reply || 'Task processed.';
+
+      const wsForChat = loadTenantWorkspace(tenant.tenantId) || {};
+      const ctxProps =
+        Array.isArray(brokerageContext?.properties) &&
+        brokerageContext.properties.length > 0
+          ? brokerageContext.properties
+          : Array.isArray(wsForChat.properties)
+          ? wsForChat.properties
+          : [];
+      const chatQueryText = String(taskPrompt || '');
+      if (ctxProps.length > 0 && isPropertyInquiryMessage(chatQueryText, ctxProps)) {
+        const matchedList = matchPropertiesWithFullDetails(
+          chatQueryText,
+          ctxProps,
+          '',
+          3
+        );
+        if (matchedList.length > 0) {
+          finalReply = ensureReplyIncludesPropertyDetails(
+            finalReply,
+            matchedList,
+            chatQueryText,
+            { includeMediaUrls: true }
+          );
+          if (
+            proposed.actionType === 'GMAIL_SEND' &&
+            typeof proposed.emailBody === 'string' &&
+            proposed.emailBody.trim()
+          ) {
+            proposed.emailBody = ensureReplyIncludesPropertyDetails(
+              proposed.emailBody,
+              matchedList,
+              chatQueryText,
+              { includeMediaUrls: true }
+            );
+          }
+          if (
+            proposed.actionType === 'WEBHOOK_OR_SMS_DISPATCH' &&
+            typeof proposed.smsOrPostBody === 'string' &&
+            proposed.smsOrPostBody.trim()
+          ) {
+            proposed.smsOrPostBody = ensureReplyIncludesPropertyDetails(
+              proposed.smsOrPostBody,
+              matchedList,
+              chatQueryText,
+              { includeMediaUrls: true }
+            );
+          }
+        }
+      }
+
       let finalActionSummary =
         mcpExecutionLog.length > 0
           ? detectedConnectUrl
@@ -4005,7 +4071,7 @@ User Request:
 
     const systemInstruction = `You are ${employeeName || 'Clara Sterling'}, ${
       employeeRole || 'AI Voice Receptionist'
-    } answering a LIVE inbound phone call for Atelier Estate Brokerage.
+    } answering a LIVE inbound phone call for Estate Flow Ai Brokerage.
 Speak naturally, warmly, and concisely (1-3 sentences max). Answer property questions and politely gather the caller's Name, Phone/Email, Budget, and Property Interest.
 Return ONLY a valid JSON object with keys:
 {
@@ -4116,7 +4182,7 @@ Caller Just Said:
         : '';
     const effectiveApiKey = headerApiKey || tenantVaultKey || legacyVaultKey;
 
-    const systemInstruction = `You are Aria Rostova, AI Chief of Staff & Senior Lead Intelligence Analyst at Atelier Estate Brokerage.
+    const systemInstruction = `You are Aria Rostova, AI Chief of Staff & Senior Lead Intelligence Analyst at Estate Flow Ai Brokerage.
 Analyze the provided real estate lead's complete CRM profile, chat logs, bot activity logs, scheduled reminders, and past email history.
 Generate a brief, sharp, executive intelligence briefing covering:
 1. "engagementSummary": A 2-3 sentence synthesis of the lead's engagement history across emails, chats, website inquiries, and tours.
@@ -4141,7 +4207,7 @@ Return ONLY a valid JSON object matching this exact schema.`;
 ${JSON.stringify(lead, null, 2)}
 
 Assigned Human Real Estate Agent:
-${JSON.stringify(assignedAgent || { name: 'Victoria Sterling', email: 'victoria.sterling@atelierestate.com' }, null, 2)}
+${JSON.stringify(assignedAgent || { name: 'Victoria Sterling', email: 'victoria.sterling@estateflow.ai' }, null, 2)}
 
 Past Emails & Gmail Threads (${emailItems.length} items):
 ${JSON.stringify(emailItems, null, 2)}
@@ -4406,7 +4472,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     const meta = channelMap[rawChannel] || channelMap.whatsapp;
     const vault = loadVault();
     const acctHandle =
-      vault.configs?.[rawChannel]?.accountHandle || 'Atelier Estate Brokerage';
+      vault.configs?.[rawChannel]?.accountHandle || 'Estate Flow Ai Brokerage';
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(`<!DOCTYPE html>
@@ -4583,6 +4649,48 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       }
 
       if (channelId === 'whatsapp') {
+        const qrState = getWhatsAppQrState(tenant.tenantId);
+        if (qrState.connected && recipient) {
+          const textRes = await sendWhatsAppQrMessage(
+            tenant.tenantId,
+            recipient,
+            messageBody
+          );
+          if (!textRes.ok) {
+            return res.status(400).json({
+              ok: false,
+              mode: 'WHATSAPP_QR_ERROR',
+              detail: textRes.error || 'Could not send WhatsApp QR message.',
+            });
+          }
+
+          const wsWa = loadTenantWorkspace(tenant.tenantId) || {};
+          const invProps = Array.isArray(wsWa.properties) ? wsWa.properties : [];
+          let mediaNote = '';
+          if (invProps.length > 0 && isPropertyInquiryMessage(messageBody, invProps)) {
+            const matchedProps = selectPropertiesForInquiry(
+              messageBody,
+              matchPropertiesWithFullDetails(messageBody, invProps, '', 2)
+            );
+            const mediaPayload = collectMediaForProperties(matchedProps);
+            if (mediaPayload.images.length > 0 || mediaPayload.videos.length > 0) {
+              const mediaRes = await sendWhatsAppQrMediaMessages({
+                tenantId: tenant.tenantId,
+                toPhoneRaw: recipient,
+                images: mediaPayload.images,
+                videos: mediaPayload.videos,
+              });
+              mediaNote = ` (+ ${mediaRes.imagesSent} photo(s), ${mediaRes.videosSent} video(s))`;
+            }
+          }
+
+          return res.json({
+            ok: true,
+            mode: 'LIVE_WHATSAPP_QR',
+            detail: `✅ Sent live WhatsApp message${mediaNote} to ${textRes.to} (ID: ${textRes.messageId || 'sent'}).`,
+          });
+        }
+
         const waToken = getScopedSecret('WHATSAPP_ACCESS_TOKEN');
         const phoneId = getScopedSecret('WHATSAPP_PHONE_NUMBER_ID');
         if (waToken && phoneId && recipient) {
@@ -4860,6 +4968,8 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     monthlyLeads: string;
     message: string;
     source: string;
+    selectedPlan?: 'Starter' | 'Growth' | 'Enterprise';
+    billingCycle?: 'Monthly' | 'Annual';
     status: 'NEW' | 'CALL_SCHEDULED' | 'PAYMENT_PENDING' | 'PAID_UNLOCKED';
     issuedLicenseKey?: string;
     emailAlertStatus?: string;
@@ -4911,7 +5021,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         masterAdminKey: 'ADMIN-ESTATE-2026',
         temporaryLicenseSeeded: true,
         settings: {
-          brandName: 'Atelier Estate AI',
+          brandName: 'Estate Flow Ai',
           tagline: 'Autonomous 24/7 Real Estate AI Workforce & Omnichannel CRM',
           whatsappNumber: connectedWa || '',
           calendlyUrl: '',
@@ -4931,6 +5041,13 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     } else {
       // Purge any legacy fake placeholder data from existing vault
       let dirty = false;
+      if (
+        vault.b2bPortal.settings?.brandName === 'Estate Flow Ai' ||
+        vault.b2bPortal.settings?.brandName === 'Estate Flow Ai'
+      ) {
+        vault.b2bPortal.settings.brandName = 'Estate Flow Ai';
+        dirty = true;
+      }
       if (vault.b2bPortal.settings?.whatsappNumber === '+15550192834') {
         vault.b2bPortal.settings.whatsappNumber = connectedWa || '';
         dirty = true;
@@ -4999,11 +5116,11 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     saveVault(vault);
   }
 
-  function getAdminUniversalEmailConfig() {
-    const adminVault = loadTenantVault('admin_default') as any;
-    const cfg = adminVault?.configs?.universal_email;
-    const pwd = getTenantSecretPlain('admin_default', 'UNIVERSAL_EMAIL_PASSWORD');
-    if (cfg && cfg.connected && cfg.email && pwd) {
+  function getUniversalEmailConfigForTenant(tenantId: string) {
+    const v = loadTenantVault(tenantId) as any;
+    const cfg = v?.configs?.universal_email;
+    const pwd = getTenantSecretPlain(tenantId, 'UNIVERSAL_EMAIL_PASSWORD');
+    if (cfg && (cfg.connected || cfg.verified) && cfg.email && pwd) {
       return {
         preset: (cfg.preset || 'gmail') as any,
         email: String(cfg.email),
@@ -5017,17 +5134,28 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     return null;
   }
 
+  function getAdminUniversalEmailConfig() {
+    return getUniversalEmailConfigForTenant('admin_default');
+  }
+
+  function getPreviewOwnerTenantId(): string {
+    return deriveTenantIdFromLicense('temporary', 'CLIENT');
+  }
+
   function detectActiveAdminMailTransport(): {
     configured: boolean;
     provider: string;
     senderEmail: string;
+    label: string;
   } {
     const nangoConn = getTenantNangoEmailConnection('admin_default');
     if (nangoConn) {
+      const sender = String(nangoConn.email || nangoConn.accountHandle || 'Connected Mailbox');
       return {
         configured: true,
         provider: 'Nango Connected Email',
-        senderEmail: String(nangoConn.email || nangoConn.accountHandle || 'Connected Mailbox'),
+        senderEmail: sender,
+        label: `Ready via Gmail/OAuth (${sender})`,
       };
     }
     const univCfg = getAdminUniversalEmailConfig();
@@ -5036,6 +5164,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         configured: true,
         provider: `Universal Email (${univCfg.preset})`,
         senderEmail: univCfg.email,
+        label: `Ready via ${univCfg.email}`,
       };
     }
     const smtpUser = getSecretPlain('GMAIL_SMTP_USER');
@@ -5045,20 +5174,25 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         configured: true,
         provider: 'Gmail / SMTP',
         senderEmail: smtpUser,
+        label: `Ready via SMTP (${smtpUser})`,
       };
     }
     if (getSecretPlain('RESEND_API_KEY')) {
+      const sender = getSecretPlain('RESEND_FROM_EMAIL') || 'onboarding@resend.dev';
       return {
         configured: true,
         provider: 'Resend HTTPS API',
-        senderEmail: getSecretPlain('RESEND_FROM_EMAIL') || 'onboarding@resend.dev',
+        senderEmail: sender,
+        label: `Ready via Resend (${sender})`,
       };
     }
     if (getSecretPlain('BREVO_API_KEY') && getSecretPlain('BREVO_FROM_EMAIL')) {
+      const sender = getSecretPlain('BREVO_FROM_EMAIL');
       return {
         configured: true,
         provider: 'Brevo HTTPS API',
-        senderEmail: getSecretPlain('BREVO_FROM_EMAIL'),
+        senderEmail: sender,
+        label: `Ready via Brevo (${sender})`,
       };
     }
     if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
@@ -5066,12 +5200,34 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         configured: true,
         provider: 'Server SMTP Env',
         senderEmail: process.env.SMTP_USER,
+        label: `Ready via Server SMTP (${process.env.SMTP_USER})`,
+      };
+    }
+    const previewTenantId = getPreviewOwnerTenantId();
+    const previewNango = getTenantNangoEmailConnection(previewTenantId);
+    if (previewNango) {
+      const sender = String(previewNango.email || previewNango.accountHandle || 'Connected Mailbox');
+      return {
+        configured: true,
+        provider: 'Connected Channel Email',
+        senderEmail: sender,
+        label: `Ready via ${sender}`,
+      };
+    }
+    const previewUniv = getUniversalEmailConfigForTenant(previewTenantId);
+    if (previewUniv) {
+      return {
+        configured: true,
+        provider: `Universal Email (${previewUniv.preset})`,
+        senderEmail: previewUniv.email,
+        label: `Ready via ${previewUniv.email}`,
       };
     }
     return {
       configured: false,
       provider: 'Not connected',
       senderEmail: '',
+      label: 'No email sender connected yet — connect Gmail or SMTP in Settings',
     };
   }
 
@@ -5138,7 +5294,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     const resendFromEmail =
       getSecretPlain('RESEND_FROM_EMAIL') || 'onboarding@resend.dev';
     const resendFromName =
-      getSecretPlain('RESEND_FROM_NAME') || 'Atelier Estate AI';
+      getSecretPlain('RESEND_FROM_NAME') || 'Estate Flow Ai';
     if (resendKey) {
       try {
         const resp = await fetch('https://api.resend.com/emails', {
@@ -5169,7 +5325,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     const brevoKey = getSecretPlain('BREVO_API_KEY');
     const brevoFromEmail = getSecretPlain('BREVO_FROM_EMAIL');
     const brevoFromName =
-      getSecretPlain('BREVO_FROM_NAME') || 'Atelier Estate AI';
+      getSecretPlain('BREVO_FROM_NAME') || 'Estate Flow Ai';
     if (brevoKey && brevoFromEmail) {
       try {
         const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -5216,7 +5372,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           auth: { user: smtpUser, pass: smtpPass },
         });
         await transporter.sendMail({
-          from: `Atelier Estate Enquiries <${smtpUser}>`,
+          from: `Estate Flow Ai Enquiries <${smtpUser}>`,
           to: cleanTo,
           subject,
           text: bodyText,
@@ -5229,12 +5385,57 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       }
     }
 
+    // 6. Owner Preview ('temporary') Workspace fallback if admin_default has no sender configured
+    const previewTenantId = getPreviewOwnerTenantId();
+    const previewNango = getTenantNangoEmailConnection(previewTenantId);
+    if (previewNango) {
+      try {
+        const enrichedBody = replyTo
+          ? `${bodyText}\n\n---\nReply-To: ${replyTo}`
+          : bodyText;
+        const nangoRes = await sendEmailViaNangoProxy(previewTenantId, {
+          to: cleanTo,
+          subject,
+          body: enrichedBody,
+        });
+        if (nangoRes.ok) {
+          return {
+            ok: true,
+            detail: `Emailed via connected Gmail (${nangoRes.from || previewNango.accountHandle}) to ${cleanTo}`,
+          };
+        }
+        if (nangoRes.error) errors.push(`Connected Gmail: ${nangoRes.error}`);
+      } catch (e: any) {
+        errors.push(`Connected Gmail: ${e?.message || 'failed'}`);
+      }
+    }
+
+    const previewUniv = getUniversalEmailConfigForTenant(previewTenantId);
+    if (previewUniv) {
+      try {
+        const enrichedBody = replyTo
+          ? `${bodyText}\n\n---\nReply directly to prospect: ${replyTo}`
+          : bodyText;
+        await sendUniversalEmailMessage(previewUniv, {
+          to: cleanTo,
+          subject,
+          body: enrichedBody,
+        });
+        return {
+          ok: true,
+          detail: `Emailed via ${previewUniv.email} SMTP to ${cleanTo}`,
+        };
+      } catch (e: any) {
+        errors.push(`Preview Email: ${e?.message || 'failed'}`);
+      }
+    }
+
     return {
       ok: false,
       detail:
         errors.length > 0
           ? `Email dispatch skipped (${errors[0]})`
-          : 'No email sender connected yet — connect Gmail/Email in Channels or set SMTP in Admin Settings.',
+          : 'No email sender connected yet — connect Gmail or SMTP in Admin Settings.',
     };
   }
 
@@ -5270,6 +5471,8 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       monthlyLeads,
       message,
       source,
+      selectedPlan,
+      billingCycle,
     } = req.body || {};
 
     if (!contactName || !email || !phone) {
@@ -5278,6 +5481,17 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         error: 'Please provide your name, work email, and phone/WhatsApp number.',
       });
     }
+
+    const validPlan: 'Starter' | 'Growth' | 'Enterprise' | undefined =
+      selectedPlan === 'Starter' ||
+      selectedPlan === 'Growth' ||
+      selectedPlan === 'Enterprise'
+        ? selectedPlan
+        : undefined;
+    const validCycle: 'Monthly' | 'Annual' | undefined =
+      billingCycle === 'Monthly' || billingCycle === 'Annual'
+        ? billingCycle
+        : undefined;
 
     const state = loadB2BPortalState();
     const newEnquiry: B2BEnquiryRecord = {
@@ -5292,6 +5506,8 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         message || 'Interested in deploying the 24/7 AI Real Estate Workforce.'
       ).trim(),
       source: (source || 'Public Landing Page').trim(),
+      ...(validPlan ? { selectedPlan: validPlan } : {}),
+      ...(validCycle ? { billingCycle: validCycle } : {}),
       status: 'NEW',
       createdAt: new Date().toISOString(),
     };
@@ -5305,14 +5521,18 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
     let emailResultDetail = 'Saved to Admin Enquiries Hub';
     if (ownerEmail) {
+      const planLine = validPlan
+        ? `Requested Plan: ${validPlan}${validCycle ? ` (${validCycle})` : ''}\n`
+        : '';
       const alertResult = await dispatchInternalEmailNotification(
         ownerEmail,
-        `New Website Enquiry: ${newEnquiry.agencyName} (${newEnquiry.contactName})`,
+        `New Website Enquiry${validPlan ? ` [${validPlan}]` : ''}: ${newEnquiry.agencyName} (${newEnquiry.contactName})`,
         `New Website Enquiry Received!\n\n` +
           `Agency / Company: ${newEnquiry.agencyName}\n` +
           `Contact Name: ${newEnquiry.contactName}\n` +
           `Email: ${newEnquiry.email}\n` +
           `Phone / WhatsApp: ${newEnquiry.phone}\n` +
+          planLine +
           `Team Size: ${newEnquiry.teamSize}\n` +
           `Monthly Lead Volume: ${newEnquiry.monthlyLeads}\n` +
           `Source: ${newEnquiry.source}\n\n` +
@@ -5616,7 +5836,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     return [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
-      'PRODID:-//Atelier Estate Brokerage OS//EN',
+      'PRODID:-//Estate Flow Ai Brokerage OS//EN',
       'CALSCALE:GREGORIAN',
       'METHOD:REQUEST',
       'BEGIN:VEVENT',
@@ -5677,12 +5897,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         new Date(startIso).getTime() + (Number(durationMinutes) || 45) * 60000
       ).toISOString();
 
-    const uid = `showing-${Date.now()}@atelierestate.ai`;
+    const uid = `showing-${Date.now()}@estateflow.ai`;
     const organizerEmail =
       getSecretPlain('RESEND_FROM_EMAIL') ||
       getSecretPlain('BREVO_FROM_EMAIL') ||
       getSecretPlain('GMAIL_SMTP_USER') ||
-      'bookings@atelierestate.ai';
+      'bookings@estateflow.ai';
 
     const icsContent = buildIcsCalendarInvite({
       uid,
@@ -5695,7 +5915,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       location: propertyTitle || 'Brokerage Property Showing',
       startIso,
       endIso: computedEndIso,
-      organizerName: 'Atelier Estate Booking Desk',
+      organizerName: 'Estate Flow Ai Booking Desk',
       organizerEmail,
       agentName: agentName || 'Assigned Agent',
       agentEmail: agentEmail || '',
@@ -5745,7 +5965,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           (agentBookingUrl
             ? `Your Booking Link on file: ${agentBookingUrl}\n\n`
             : '') +
-          `— Atelier Estate Brokerage Desk`
+          `— Estate Flow Ai Brokerage Desk`
       );
       if (agentMailRes.ok) {
         dispatchedTo.push(`Agent Email (${agentEmail})`);
@@ -5767,7 +5987,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
             agentPhone ? ` · ${agentPhone}` : ''
           })\n\n` +
           `👉 Add this viewing to your Calendar:\n${gcalTemplateLink}\n\n` +
-          `Best regards,\nAtelier Estate`
+          `Best regards,\nEstate Flow Ai`
       );
       if (buyerMailRes.ok) {
         dispatchedTo.push(`Buyer Email (${leadEmail})`);
@@ -6176,7 +6396,9 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
   app.post('/api/auth/verify-session', (req, res) => {
     const { token } = req.body || {};
-    const payload = verifySessionToken(String(token || ''));
+    const cleanToken = String(token || '').trim();
+    const payload =
+      verifyTenantSessionToken(cleanToken) || verifySessionToken(cleanToken);
     if (!payload) {
       return res.status(401).json({ ok: false, error: 'Invalid session token' });
     }
@@ -6185,6 +6407,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       if (payload.licenseKey !== state.masterAdminKey) {
         return res.status(401).json({ ok: false, error: 'Admin key changed' });
       }
+      setTenantSessionCookie(res, cleanToken);
       return res.json({
         ok: true,
         session: {
@@ -6258,7 +6481,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         ...state.settings,
         brandName:
           typeof settings.brandName === 'string'
-            ? settings.brandName.trim() || 'Atelier Estate AI'
+            ? settings.brandName.trim() || 'Estate Flow Ai'
             : state.settings.brandName,
         tagline:
           typeof settings.tagline === 'string'
@@ -6429,12 +6652,11 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         `Welcome to ${state.settings.brandName}, ${newLicense.clientName}!\n\n` +
           `Your onboarding setup for ${newLicense.agencyName} (${newLicense.planTier} - ${newLicense.billingCycle}) is active.\n\n` +
           `=========================================\n` +
-          `CLIENT EMAIL: ${newLicense.clientEmail}\n` +
           `LICENSE KEY:  ${newLicense.licenseKey}\n` +
           `=========================================\n\n` +
           `How to Sign In:\n` +
-          `1. Open the portal and click "Client Sign In".\n` +
-          `2. Enter your Client Email and License Key above.\n` +
+          `1. Open the portal and click "Portal Sign In".\n` +
+          `2. Enter your License Key above.\n` +
           `3. Connect your channels and manage your brokerage workspace.\n\n` +
           `Welcome aboard,\n${state.settings.brandName} Team`
       );
@@ -7002,6 +7224,11 @@ ${JSON.stringify(reminderItems, null, 2)}`;
   };
   registerAutopilotRoutes(app, autopilotDeps);
 
+  app.get('/api/supabase/health', async (_req, res) => {
+    const status = await verifySupabaseConnection();
+    return res.status(status.ok ? 200 : 503).json(status);
+  });
+
   registerPublicLegalPages(app);
 
   if (process.env.NODE_ENV !== 'production') {
@@ -7026,7 +7253,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Atelier Estate server running on http://localhost:${PORT}`);
+    console.log(`Estate Flow Ai server running on http://localhost:${PORT}`);
     // Auto-restore all paired WhatsApp sessions + start 24/7 hands-off autopilot daemon
     setTimeout(() => {
       ensureAllPairedWhatsAppSessionsAtBoot(autopilotDeps);

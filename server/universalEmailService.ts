@@ -27,6 +27,8 @@ export interface UniversalInboxMessage {
   date: string;
   snippet: string;
   messageId?: string;
+  hasListUnsubscribe?: boolean;
+  isBulkPrecedence?: boolean;
 }
 
 export const EMAIL_PROVIDER_PRESETS: Record<
@@ -404,6 +406,11 @@ export async function fetchUniversalInboxMessages(
       })) {
         const env = msg.envelope;
         const rawStr = msg.source ? msg.source.toString('utf8') : '';
+        const headerBlock = rawStr.split(/\r?\n\r?\n/)[0] || rawStr.slice(0, 2200);
+        const hasListUnsubscribe = /^list-unsubscribe\s*:/im.test(headerBlock);
+        const isBulkPrecedence = /^precedence\s*:\s*(bulk|list|junk)/im.test(
+          headerBlock
+        );
         results.push({
           id: `imap_${msg.uid || msg.seq}`,
           subject: env?.subject || '(No Subject)',
@@ -411,6 +418,8 @@ export async function fetchUniversalInboxMessages(
           date: env?.date ? new Date(env.date).toISOString() : '',
           snippet: extractReadableSnippet(rawStr),
           messageId: env?.messageId || undefined,
+          hasListUnsubscribe,
+          isBulkPrecedence,
         });
       }
     } finally {
@@ -429,6 +438,71 @@ export async function fetchUniversalInboxMessages(
   // Newest first
   results.reverse();
   return { messages: results, messagesTotal };
+}
+
+function escapeEmailHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildRichPropertyEmailHtml(plainText: string): string | undefined {
+  const urls = plainText.match(/https?:\/\/[^\s<>()]+/gi) || [];
+  if (urls.length === 0) return undefined;
+
+  const lines = plainText.split(/\r?\n/);
+  const htmlBlocks: string[] = [];
+  const imageCards: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      htmlBlocks.push('<div style="height:8px"></div>');
+      continue;
+    }
+
+    const photoLineMatch = trimmed.match(/^(?:Photo\s+\d+:\s*)?(https?:\/\/\S+)$/i);
+    const urlCandidate = photoLineMatch?.[1] || '';
+    const isLikelyPhoto =
+      urlCandidate &&
+      (/\/app-files\//i.test(urlCandidate) ||
+        /\.(jpg|jpeg|png|webp|gif|avif)(\?|$)/i.test(urlCandidate) ||
+        /images\.unsplash\.com/i.test(urlCandidate));
+    const isVideoLine = /^Walkthrough Video:\s*(https?:\/\/\S+)/i.exec(trimmed);
+
+    if (isVideoLine?.[1]) {
+      const safeVidUrl = escapeEmailHtml(isVideoLine[1]);
+      htmlBlocks.push(
+        `<p style="margin:8px 0;"><a href="${safeVidUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 16px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;">Watch Walkthrough Video</a></p>`
+      );
+      continue;
+    }
+
+    if (isLikelyPhoto && photoLineMatch) {
+      const safeImgUrl = escapeEmailHtml(urlCandidate);
+      imageCards.push(
+        `<a href="${safeImgUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:4px 6px 4px 0;"><img src="${safeImgUrl}" alt="Property photo" style="width:180px;height:130px;object-fit:cover;border-radius:8px;border:1px solid #e4e4e7;" /></a>`
+      );
+      continue;
+    }
+
+    const escaped = escapeEmailHtml(trimmed).replace(
+      /(https?:\/\/[^\s<>()]+)/gi,
+      (m) =>
+        `<a href="${m}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline;">${m}</a>`
+    );
+    htmlBlocks.push(`<p style="margin:3px 0;">${escaped}</p>`);
+  }
+
+  const galleryHtml =
+    imageCards.length > 0
+      ? `<div style="margin:14px 0;">${imageCards.join('')}</div>`
+      : '';
+
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;color:#18181b;">${htmlBlocks.join('')}${galleryHtml}</div>`;
 }
 
 export async function sendUniversalEmailMessage(
@@ -456,6 +530,7 @@ export async function sendUniversalEmailMessage(
     throw new Error('Subject and message body are required.');
   }
 
+  const richHtml = buildRichPropertyEmailHtml(cleanBody);
   const transporter = createSmtpTransporter(config);
   try {
     const info = await transporter.sendMail({
@@ -463,6 +538,7 @@ export async function sendUniversalEmailMessage(
       to: cleanTo,
       subject: cleanSubject,
       text: cleanBody,
+      ...(richHtml ? { html: richHtml } : {}),
       ...(payload.inReplyTo
         ? {
             inReplyTo: String(payload.inReplyTo).replace(/[\r\n]+/g, '').trim(),

@@ -23,6 +23,14 @@ import {
   sendInstagramDmViaNangoProxy,
   replyInstagramCommentViaNangoProxy,
 } from './nangoRouter';
+import { classifyMessagesBatch } from './messageClassifier';
+import {
+  buildPropertyContextForPrompt,
+  ensureReplyIncludesPropertyDetails,
+  formatFullPropertyDossierText,
+  matchPropertiesWithFullDetails,
+  selectPropertiesForInquiry,
+} from './propertyDetailsHelper';
 
 const GRAPH_VERSION = 'v21.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
@@ -160,32 +168,7 @@ function appendInstagramActivity(
 }
 
 function matchTopPropertiesSimple(queryText: string, properties: any[]) {
-  const q = queryText.toLowerCase();
-  const scored = (Array.isArray(properties) ? properties : []).map((p: any) => {
-    let score = 68;
-    const title = String(p.title || '').toLowerCase();
-    const hood = String(p.neighborhood || p.address || '').toLowerCase();
-    const words = q
-      .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 3);
-    for (const w of words) {
-      if (title.includes(w) || hood.includes(w)) score += 9;
-    }
-    if (String(p.status || 'Active').toLowerCase() === 'active') score += 5;
-    return {
-      id: String(p.id || ''),
-      title: String(p.title || 'Featured Listing'),
-      neighborhood: String(p.neighborhood || p.address || 'Prime Location'),
-      priceFormatted:
-        String(p.priceFormatted || '') ||
-        (p.price ? `$${Number(p.price).toLocaleString()}` : 'Price on request'),
-      beds: Number(p.beds || 0),
-      baths: Number(p.baths || 0),
-      matchScore: Math.min(98, score),
-      reason: 'Matched from active portfolio',
-    };
-  });
-  return scored.sort((a, b) => b.matchScore - a.matchScore).slice(0, 3);
+  return matchPropertiesWithFullDetails(queryText, properties, '', 3);
 }
 
 export function registerInstagramChannelRoutes(
@@ -481,6 +464,38 @@ export function registerInstagramChannelRoutes(
   app.get('/api/instagram/conversations', async (req: Request, res: Response) => {
     try {
       const tenant = resolveRequestTenant(req);
+      const attachIgClassifications = async (rawConvos: any[]) => {
+        if (!Array.isArray(rawConvos) || rawConvos.length === 0) return [];
+        const ws = loadTenantWorkspace(tenant.tenantId) || {};
+        const existingPhones = new Set<string>(
+          (Array.isArray(ws.leads) ? ws.leads : [])
+            .map((l: any) => String(l?.phone || '').trim().toLowerCase())
+            .filter((p: string) => p && p !== 'not provided')
+        );
+        const classifications = await classifyMessagesBatch({
+          tenantId: tenant.tenantId,
+          items: rawConvos.map((c: any) => {
+            const handle = c.participantUsername || c.participantName || c.participantId || '';
+            return {
+              id: String(c.conversationId || ''),
+              channel: 'instagram_dm' as const,
+              senderName: String(c.participantName || handle),
+              senderAddress: String(handle),
+              body: String(c.latestMessage || c.messages?.[0]?.text || ''),
+              isExistingLeadThread:
+                (Array.isArray(c.messages) && c.messages.length > 1) ||
+                existingPhones.has(String(handle).toLowerCase()),
+            };
+          }),
+          deps,
+          timeoutMs: 4500,
+        });
+        return rawConvos.map((c: any, idx: number) => ({
+          ...c,
+          classification: classifications[idx],
+        }));
+      };
+
       const creds = getTenantInstagramCredentials(tenant.tenantId);
       if (!creds) {
         const hasNango = Boolean(
@@ -496,9 +511,10 @@ export function registerInstagramChannelRoutes(
               error: nangoInbox.error || 'Could not load Instagram DMs via Nango.',
             });
           }
+          const conversations = await attachIgClassifications(nangoInbox.conversations || []);
           return res.json({
             ok: true,
-            conversations: nangoInbox.conversations,
+            conversations,
             connectedViaNango: true,
           });
         }
@@ -527,7 +543,7 @@ export function registerInstagramChannelRoutes(
       const rawList = Array.isArray(graphData?.data) ? graphData.data : [];
       const selfHandleLower = creds.accountHandle.replace(/^@/, '').toLowerCase();
 
-      const conversations = rawList.map((conv: any) => {
+      const rawConversations = rawList.map((conv: any) => {
         const participants = Array.isArray(conv?.participants?.data)
           ? conv.participants.data
           : [];
@@ -569,6 +585,7 @@ export function registerInstagramChannelRoutes(
         };
       });
 
+      const conversations = await attachIgClassifications(rawConversations);
       return res.json({ ok: true, conversations });
     } catch (err: any) {
       return res.status(400).json({
@@ -775,7 +792,7 @@ export function registerInstagramChannelRoutes(
           ? ws.properties
           : [];
       const agencyName =
-        vault.configs?.lead_form?.agencyName || 'Atelier Estate';
+        vault.configs?.lead_form?.agencyName || 'Estate Flow Ai';
       const assistantPrompt = String(
         vault.configs?.instagram_settings?.assistantPrompt || ''
       );
@@ -786,22 +803,23 @@ export function registerInstagramChannelRoutes(
         req.headers as Record<string, any>
       );
 
+      const matchedList = matchTopPropertiesSimple(
+        `${incomingText} ${promptNote}`,
+        properties
+      );
+      const targets = selectPropertiesForInquiry(
+        `${incomingText} ${promptNote}`,
+        matchedList
+      );
+
       if (creds && deps.callLlmJson) {
-        const inventorySummary = properties
-          .slice(0, 8)
-          .map(
-            (p: any) =>
-              `- ${p.title} (${p.neighborhood || p.address || ''}, ${
-                p.priceFormatted || `$${p.price}`
-              }, ${p.beds || 0} bd / ${p.baths || 0} ba)`
-          )
-          .join('\n');
+        const inventorySummary = buildPropertyContextForPrompt(properties, 8);
 
         const systemInstruction = [
           `You are a friendly, responsive real estate advisor for ${agencyName} replying on Instagram.`,
           replyKind === 'comment'
-            ? `Write a brief public Instagram comment reply (1-2 sentences max) answering their question warmly and inviting them to check DMs or message for full details & private tour times.`
-            : `Write a concise, natural Instagram DM reply (2-4 short sentences, no markdown formatting or asterisks) referencing matching listings from inventory when relevant and asking one easy next-step question.`,
+            ? `Write a brief public Instagram comment reply (1-2 sentences max) answering their question warmly with key specs/price and inviting them to DM for all photos, video, and tour times.`
+            : `Write a natural Instagram DM reply (no markdown formatting or asterisks). Whenever the buyer asks about any property, include ALL available details (title, highlight tag, status, full address, neighborhood, price, beds, baths, sqft, tour slots) PLUS all photo URLs and walkthrough video URL from Active Listings, and ask one easy next-step question.`,
           assistantPrompt ? `Agency Instructions: ${assistantPrompt}` : '',
           `Return ONLY valid JSON: { "draft": string }`,
         ]
@@ -812,7 +830,11 @@ export function registerInstagramChannelRoutes(
           `Buyer: ${recipientName}`,
           incomingText ? `Their Instagram ${replyKind}: "${incomingText}"` : '',
           promptNote ? `Agent note: ${promptNote}` : '',
-          `Active Listings:\n${inventorySummary || 'Portfolio updating soon.'}`,
+          `Active Listings (complete specs, photos & video):\n${
+            inventorySummary.length > 0
+              ? JSON.stringify(inventorySummary)
+              : 'Portfolio updating soon.'
+          }`,
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -827,9 +849,18 @@ export function registerInstagramChannelRoutes(
             userPrompt,
           });
           if (typeof data?.draft === 'string' && data.draft.trim().length > 8) {
+            const draftOut =
+              replyKind === 'dm' && matchedList.length > 0
+                ? ensureReplyIncludesPropertyDetails(
+                    data.draft.trim(),
+                    matchedList,
+                    `${incomingText} ${promptNote}`,
+                    { includeMediaUrls: true }
+                  )
+                : data.draft.trim();
             return res.json({
               ok: true,
-              draft: data.draft.trim(),
+              draft: draftOut,
               usedAiModel: `${String(usedProvider || creds.provider).toUpperCase()} · ${
                 usedModel || creds.model
               }`,
@@ -840,16 +871,20 @@ export function registerInstagramChannelRoutes(
         }
       }
 
-      const topMatch = matchTopPropertiesSimple(
-        `${incomingText} ${promptNote}`,
-        properties
-      )[0];
+      const topMatch = targets[0];
+      const dossierBlock = targets
+        .map((p) => formatFullPropertyDossierText(p, { includeMediaUrls: true }))
+        .join('\n\n');
       const fallbackDraft =
         replyKind === 'comment'
-          ? `Thanks for reaching out! Send us a quick DM and we'll share the full brochure, pricing, and private viewing slots right away.`
-          : topMatch
-          ? `Hi ${recipientName.replace(/^@/, '')}! Thanks for messaging ${agencyName}. We have ${topMatch.title} in ${topMatch.neighborhood} at ${topMatch.priceFormatted} that fits well—would you like the floor plan or viewing times this week?`
-          : `Hi ${recipientName.replace(/^@/, '')}! Thanks for messaging ${agencyName}. What budget and neighborhood are you focusing on so I can share our best matching listings?`;
+          ? `Thanks for reaching out! ${
+              topMatch
+                ? `${topMatch.title} (${[topMatch.address, topMatch.neighborhood].filter(Boolean).join(', ')}) at ${topMatch.priceFormatted} is available.`
+                : ''
+            } Send us a quick DM and we'll share all photos, walkthrough video, and private viewing slots right away!`
+          : dossierBlock
+          ? `Hi ${recipientName.replace(/^@/, '')}! Thanks for messaging ${agencyName}. Here are all the details, photos, and walkthrough video:\n\n${dossierBlock}\n\nWould you like to book a viewing slot this week?`
+          : `Hi ${recipientName.replace(/^@/, '')}! Thanks for messaging ${agencyName}. What budget and neighborhood are you focusing on so I can share full details, photos, and video of our best matching listings?`;
 
       return res.json({
         ok: true,
@@ -872,7 +907,7 @@ export function registerInstagramChannelRoutes(
       const recipientId = sanitizeText(req.body?.recipientId, 80);
       const recipientLabel =
         sanitizeText(req.body?.recipientLabel, 100) || recipientId;
-      const messageText = sanitizeText(req.body?.message, 1000);
+      const messageText = sanitizeText(req.body?.message, 2500);
 
       if (!recipientId || !messageText) {
         return res.status(400).json({

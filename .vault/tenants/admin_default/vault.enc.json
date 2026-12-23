@@ -1,6 +1,6 @@
 {
   "tenantId": "admin_default",
-  "updatedAt": "2026-12-21T18:14:30.400Z",
+  "updatedAt": "2026-12-22T17:20:51.019Z",
   "llmProvider": "gemini",
   "llmModel": "gemini-2.5-flash",
   "llmBaseUrl": "",
@@ -19,11 +19,12 @@
       "autoReplyFacebook": true,
       "autoCaptureBookings": true,
       "activatedAt": "2026-12-18T13:53:54.718Z",
-      "lastSyncedAt": "2026-12-21T18:14:25.407Z",
+      "lastSyncedAt": "2026-12-22T17:20:51.019Z",
       "seenIds": [],
       "repliedIds": [],
       "seededChannels": {
-        "calendars": true
+        "calendars": true,
+        "email": true
       },
       "senderCooldowns": {},
       "recentEvents": []
@@ -43,6 +44,105 @@
     "facebook_settings": {
       "autoReplyEnabled": true,
       "updatedAt": "2026-12-18T13:54:17.779Z"
+    },
+    "lead_form": {
+      "token": "lf_3dc1743757ed369970847602",
+      "agencyName": "Atelier Estate AI (Admin)",
+      "autoQualifyEnabled": true,
+      "autoReplyWhatsapp": false,
+      "updatedAt": "2026-12-22T16:30:22.208Z",
+      "qualificationConfig": {
+        "baseScore": 45,
+        "hotThreshold": 80,
+        "warmThreshold": 60,
+        "customAiCriteria": "Prioritize buyers with clear budget, pre-approval or cash readiness, specific neighborhood interest, and a 30-day or immediate tour timeline.",
+        "rules": [
+          {
+            "id": "rule_high_budget",
+            "label": "Target Budget ($500k+)",
+            "field": "budget",
+            "condition": "min_amount",
+            "value": "500000",
+            "points": 20,
+            "tag": "VIP Budget",
+            "enabled": true
+          },
+          {
+            "id": "rule_urgent_timeline",
+            "label": "Immediate or 30-Day Timeline",
+            "field": "timeline",
+            "condition": "contains_any",
+            "value": "immediate, now, asap, 15, 30, this month, urgent, this week",
+            "points": 15,
+            "tag": "Urgent",
+            "enabled": true
+          },
+          {
+            "id": "rule_verified_contact",
+            "label": "Verified Phone & Email",
+            "field": "contact",
+            "condition": "has_phone_and_email",
+            "value": "",
+            "points": 12,
+            "tag": "Verified Contact",
+            "enabled": true
+          },
+          {
+            "id": "rule_cash_preapproved",
+            "label": "Cash or Pre-Approved Buyer",
+            "field": "keywords",
+            "condition": "contains_any",
+            "value": "cash, all-cash, pre-approved, preapproved, pre approved",
+            "points": 14,
+            "tag": "Cash / Pre-Approved",
+            "enabled": true
+          },
+          {
+            "id": "rule_window_shopper",
+            "label": "Just Browsing / Long-Term",
+            "field": "timeline",
+            "condition": "contains_any",
+            "value": "browsing, just looking, next year, curious",
+            "points": -15,
+            "tag": "Nurture",
+            "enabled": true
+          }
+        ],
+        "availableTags": [
+          {
+            "id": "tag_vip_budget",
+            "name": "VIP Budget",
+            "color": "emerald"
+          },
+          {
+            "id": "tag_urgent",
+            "name": "Urgent",
+            "color": "rose"
+          },
+          {
+            "id": "tag_cash",
+            "name": "Cash / Pre-Approved",
+            "color": "blue",
+            "keywords": "cash, pre-approved, preapproved"
+          },
+          {
+            "id": "tag_verified",
+            "name": "Verified Contact",
+            "color": "slate"
+          },
+          {
+            "id": "tag_investor",
+            "name": "Investor",
+            "color": "violet",
+            "keywords": "investor, investment, roi, rental yield, portfolio"
+          },
+          {
+            "id": "tag_nurture",
+            "name": "Nurture",
+            "color": "amber"
+          }
+        ]
+      }
     }
   }
 }

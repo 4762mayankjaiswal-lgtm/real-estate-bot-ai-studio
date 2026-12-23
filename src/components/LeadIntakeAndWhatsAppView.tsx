@@ -25,11 +25,21 @@ import {
   Link2,
   SlidersHorizontal,
   ChevronDown,
+  Plus,
+  Trash2,
+  Tag,
+  RotateCcw,
 } from 'lucide-react';
 import {
   ClientLead,
   PropertyListing,
   MatchedPropertySummary,
+  LeadQualificationConfig,
+  LeadQualificationRule,
+  LeadTagDefinition,
+  LeadTagColor,
+  QualificationRuleField,
+  QualificationRuleCondition,
 } from '../types/brokerage';
 import { LlmProviderSettings } from './GuidedOnboardingModal';
 import { GmailChannelPanel } from './GmailChannelPanel';
@@ -37,12 +47,128 @@ import { InstagramChannelPanel } from './InstagramChannelPanel';
 import { FacebookChannelPanel } from './FacebookChannelPanel';
 import { NangoIntegrationsPanel } from './NangoIntegrationsPanel';
 
+const DEFAULT_QUALIFICATION_CONFIG: LeadQualificationConfig = {
+  baseScore: 45,
+  hotThreshold: 80,
+  warmThreshold: 60,
+  customAiCriteria:
+    'Prioritize buyers with clear budget, pre-approval or cash readiness, specific neighborhood interest, and a 30-day or immediate tour timeline.',
+  rules: [
+    {
+      id: 'rule_high_budget',
+      label: 'Target Budget ($500k+)',
+      field: 'budget',
+      condition: 'min_amount',
+      value: '500000',
+      points: 20,
+      tag: 'VIP Budget',
+      enabled: true,
+    },
+    {
+      id: 'rule_urgent_timeline',
+      label: 'Immediate or 30-Day Timeline',
+      field: 'timeline',
+      condition: 'contains_any',
+      value: 'immediate, now, asap, 15, 30, this month, urgent, this week',
+      points: 15,
+      tag: 'Urgent',
+      enabled: true,
+    },
+    {
+      id: 'rule_verified_contact',
+      label: 'Verified Phone & Email',
+      field: 'contact',
+      condition: 'has_phone_and_email',
+      value: '',
+      points: 12,
+      tag: 'Verified Contact',
+      enabled: true,
+    },
+    {
+      id: 'rule_cash_preapproved',
+      label: 'Cash or Pre-Approved Buyer',
+      field: 'keywords',
+      condition: 'contains_any',
+      value: 'cash, all-cash, pre-approved, preapproved, pre approved',
+      points: 14,
+      tag: 'Cash / Pre-Approved',
+      enabled: true,
+    },
+    {
+      id: 'rule_window_shopper',
+      label: 'Just Browsing / Long-Term',
+      field: 'timeline',
+      condition: 'contains_any',
+      value: 'browsing, just looking, next year, curious',
+      points: -15,
+      tag: 'Nurture',
+      enabled: true,
+    },
+  ],
+  availableTags: [
+    { id: 'tag_vip_budget', name: 'VIP Budget', color: 'emerald', keywords: '' },
+    { id: 'tag_urgent', name: 'Urgent', color: 'rose', keywords: '' },
+    {
+      id: 'tag_cash',
+      name: 'Cash / Pre-Approved',
+      color: 'blue',
+      keywords: 'cash, pre-approved, preapproved',
+    },
+    { id: 'tag_verified', name: 'Verified Contact', color: 'slate', keywords: '' },
+    {
+      id: 'tag_investor',
+      name: 'Investor',
+      color: 'violet',
+      keywords: 'investor, investment, roi, rental yield, portfolio',
+    },
+    { id: 'tag_nurture', name: 'Nurture', color: 'amber', keywords: '' },
+  ],
+};
+
+const TAG_COLOR_STYLES: Record<
+  LeadTagColor,
+  { badge: string; dot: string; label: string }
+> = {
+  emerald: {
+    badge: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    dot: 'bg-emerald-600',
+    label: 'Emerald',
+  },
+  amber: {
+    badge: 'bg-amber-50 text-amber-800 border-amber-200',
+    dot: 'bg-amber-600',
+    label: 'Amber',
+  },
+  blue: {
+    badge: 'bg-blue-50 text-blue-800 border-blue-200',
+    dot: 'bg-blue-600',
+    label: 'Blue',
+  },
+  violet: {
+    badge: 'bg-violet-50 text-violet-800 border-violet-200',
+    dot: 'bg-violet-600',
+    label: 'Violet',
+  },
+  rose: {
+    badge: 'bg-rose-50 text-rose-800 border-rose-200',
+    dot: 'bg-rose-600',
+    label: 'Rose',
+  },
+  slate: {
+    badge: 'bg-zinc-100 text-zinc-700 border-zinc-200',
+    dot: 'bg-zinc-500',
+    label: 'Slate',
+  },
+};
+
 interface QualificationResult {
   score: number;
   tier: 'Hot' | 'Warm' | 'Cold';
   summary: string;
   matchedProperties: MatchedPropertySummary[];
   suggestedReply: string;
+  tags?: string[];
+  matchedRuleReasons?: string[];
   usedAiModel?: string;
 }
 
@@ -53,6 +179,7 @@ interface LeadFormConfig {
   agencyName: string;
   autoQualifyEnabled: boolean;
   autoReplyWhatsapp: boolean;
+  qualificationConfig?: LeadQualificationConfig;
   recentCaptures: ClientLead[];
 }
 
@@ -62,6 +189,11 @@ interface WhatsAppMessageRecord {
   phone: string;
   name: string;
   body: string;
+  classification?: {
+    category: 'LEAD' | 'NORMAL' | 'PROMOTIONAL';
+    confidence: number;
+    reason: string;
+  };
   timestamp: string;
 }
 
@@ -99,6 +231,8 @@ interface LeadIntakeAndWhatsAppViewProps {
       qualificationScore: number;
       matchedProperties: MatchedPropertySummary[];
       suggestedReply: string;
+      tags?: string[];
+      matchedRuleReasons?: string[];
     }
   ) => void;
   onLogActivity: (entry: {
@@ -143,6 +277,9 @@ export const LeadIntakeAndWhatsAppView: React.FC<
     }
   }, [canManageChannels, section]);
   const [universalEmailConnected, setUniversalEmailConnected] = useState(false);
+  const [waActivityFilter, setWaActivityFilter] = useState<
+    'ALL' | 'LEAD' | 'NORMAL' | 'PROMOTIONAL'
+  >('ALL');
   const [instagramConnected, setInstagramConnected] = useState(false);
   const [facebookConnected, setFacebookConnected] = useState(false);
   const [nangoConnectedCount, setNangoConnectedCount] = useState(0);
@@ -195,6 +332,23 @@ export const LeadIntakeAndWhatsAppView: React.FC<
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Customizable AI Qualification Rules & Tags state
+  const [qualConfig, setQualConfig] = useState<LeadQualificationConfig>(() => ({
+    ...DEFAULT_QUALIFICATION_CONFIG,
+    rules: DEFAULT_QUALIFICATION_CONFIG.rules.map((r) => ({ ...r })),
+    availableTags: DEFAULT_QUALIFICATION_CONFIG.availableTags.map((t) => ({
+      ...t,
+    })),
+  }));
+  const [savingQualConfig, setSavingQualConfig] = useState(false);
+  const [qualNotice, setQualNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [newTagName, setNewTagName] = useState('');
+  const [newTagColor, setNewTagColor] = useState<LeadTagColor>('emerald');
+  const [newTagKeywords, setNewTagKeywords] = useState('');
 
   // Test lead form state
   const [testName, setTestName] = useState('Maya Lin');
@@ -280,9 +434,12 @@ export const LeadIntakeAndWhatsAppView: React.FC<
       const data = await res.json();
       if (res.ok && data.ok) {
         setFormConfig(data);
-        setAgencyNameInput(data.agencyName || 'Atelier Estate');
+        setAgencyNameInput(data.agencyName || 'Estate Flow Ai');
         setAutoQualify(data.autoQualifyEnabled !== false);
         setAutoReplyWaOnForm(Boolean(data.autoReplyWhatsapp));
+        if (data.qualificationConfig) {
+          setQualConfig(data.qualificationConfig);
+        }
       }
     } catch {
       // keep previous state
@@ -499,11 +656,15 @@ export const LeadIntakeAndWhatsAppView: React.FC<
           agencyName: agencyNameInput.trim(),
           autoQualifyEnabled: autoQualify,
           autoReplyWhatsapp: autoReplyWaOnForm,
+          qualificationConfig: qualConfig,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not save lead form settings.');
+      }
+      if (data.qualificationConfig) {
+        setQualConfig(data.qualificationConfig);
       }
       setFormConfig((prev) =>
         prev
@@ -512,6 +673,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
               agencyName: data.agencyName,
               autoQualifyEnabled: data.autoQualifyEnabled,
               autoReplyWhatsapp: data.autoReplyWhatsapp,
+              qualificationConfig: data.qualificationConfig || prev.qualificationConfig,
             }
           : prev
       );
@@ -527,6 +689,173 @@ export const LeadIntakeAndWhatsAppView: React.FC<
     } finally {
       setSavingSettings(false);
     }
+  };
+
+  const handleSaveQualificationConfig = async () => {
+    setSavingQualConfig(true);
+    setQualNotice(null);
+    try {
+      const res = await fetch('/api/crm/lead-form/settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getTenantSessionHeaders(),
+        },
+        body: JSON.stringify({
+          agencyName: agencyNameInput.trim(),
+          autoQualifyEnabled: autoQualify,
+          autoReplyWhatsapp: autoReplyWaOnForm,
+          qualificationConfig: qualConfig,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not save scoring rules.');
+      }
+      if (data.qualificationConfig) {
+        setQualConfig(data.qualificationConfig);
+      }
+      setFormConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              qualificationConfig: data.qualificationConfig || qualConfig,
+            }
+          : prev
+      );
+      setQualNotice({
+        type: 'success',
+        text: 'Scoring rules & tags saved. New inquiries and AI matches will use these rules.',
+      });
+    } catch (err: any) {
+      setQualNotice({
+        type: 'error',
+        text: err?.message || 'Could not save scoring rules.',
+      });
+    } finally {
+      setSavingQualConfig(false);
+    }
+  };
+
+  const handleAddRule = () => {
+    const id = `rule_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newRule: LeadQualificationRule = {
+      id,
+      label: 'Custom Scoring Rule',
+      field: 'keywords',
+      condition: 'contains_any',
+      value: '',
+      points: 10,
+      tag: qualConfig.availableTags[0]?.name || undefined,
+      enabled: true,
+    };
+    setQualConfig((prev) => ({
+      ...prev,
+      rules: [...prev.rules, newRule],
+    }));
+  };
+
+  const handleUpdateRule = (
+    id: string,
+    patch: Partial<LeadQualificationRule>
+  ) => {
+    setQualConfig((prev) => ({
+      ...prev,
+      rules: prev.rules.map((r) => {
+        if (r.id !== id) return r;
+        const next: LeadQualificationRule = { ...r, ...patch };
+        if (patch.field && patch.field !== r.field) {
+          if (patch.field === 'contact') {
+            next.condition = 'has_phone_and_email';
+          } else if (patch.field === 'budget') {
+            next.condition = 'min_amount';
+          } else if (
+            next.condition === 'min_amount' ||
+            next.condition === 'has_phone_and_email' ||
+            next.condition === 'has_phone_or_email'
+          ) {
+            next.condition = 'contains_any';
+          }
+        }
+        return next;
+      }),
+    }));
+  };
+
+  const handleRemoveRule = (id: string) => {
+    setQualConfig((prev) => ({
+      ...prev,
+      rules: prev.rules.filter((r) => r.id !== id),
+    }));
+  };
+
+  const handleAddTag = () => {
+    const trimmed = newTagName.trim();
+    if (!trimmed) return;
+    if (
+      qualConfig.availableTags.some(
+        (t) => t.name.toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      setQualNotice({
+        type: 'error',
+        text: `Tag "${trimmed}" already exists.`,
+      });
+      return;
+    }
+    const newTag: LeadTagDefinition = {
+      id: `tag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: trimmed.slice(0, 40),
+      color: newTagColor,
+      keywords: newTagKeywords.trim() || undefined,
+    };
+    setQualConfig((prev) => ({
+      ...prev,
+      availableTags: [...prev.availableTags, newTag],
+    }));
+    setNewTagName('');
+    setNewTagKeywords('');
+    setQualNotice(null);
+  };
+
+  const handleUpdateTag = (
+    id: string,
+    patch: Partial<LeadTagDefinition>
+  ) => {
+    setQualConfig((prev) => ({
+      ...prev,
+      availableTags: prev.availableTags.map((t) =>
+        t.id === id ? { ...t, ...patch } : t
+      ),
+    }));
+  };
+
+  const handleRemoveTag = (id: string) => {
+    setQualConfig((prev) => {
+      const removed = prev.availableTags.find((t) => t.id === id);
+      return {
+        ...prev,
+        availableTags: prev.availableTags.filter((t) => t.id !== id),
+        rules: prev.rules.map((r) =>
+          removed && r.tag === removed.name ? { ...r, tag: undefined } : r
+        ),
+      };
+    });
+  };
+
+  const handleResetQualificationDefaults = () => {
+    setQualConfig({
+      ...DEFAULT_QUALIFICATION_CONFIG,
+      rules: DEFAULT_QUALIFICATION_CONFIG.rules.map((r) => ({ ...r })),
+      availableTags: DEFAULT_QUALIFICATION_CONFIG.availableTags.map((t) => ({
+        ...t,
+      })),
+    });
+    setQualNotice({
+      type: 'success',
+      text: 'Restored default scoring rules and tags. Click Save Rules & Tags to apply.',
+    });
   };
 
   const handleSubmitTestLead = async (e: React.FormEvent) => {
@@ -626,6 +955,8 @@ export const LeadIntakeAndWhatsAppView: React.FC<
         qualificationScore: qual.score,
         matchedProperties: qual.matchedProperties,
         suggestedReply: qual.suggestedReply,
+        tags: qual.tags || [],
+        matchedRuleReasons: qual.matchedRuleReasons || [],
       });
 
       onLogActivity({
@@ -675,19 +1006,24 @@ export const LeadIntakeAndWhatsAppView: React.FC<
           to: phone,
           message: editableReply.trim(),
           leadName: activeMatch.leadName,
+          matchedProperties: activeMatch.qualification.matchedProperties,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'WhatsApp send failed.');
       }
+      const mediaNote =
+        data.imagesSent || data.videosSent
+          ? ` (${data.imagesSent || 0} photos, ${data.videosSent || 0} video)`
+          : '';
       setMatchedWaNotice({
         type: 'success',
-        text: `Sent on WhatsApp to ${data.to} (ID: ${data.messageId}).`,
+        text: `Sent on WhatsApp${mediaNote} to ${data.to} (ID: ${data.messageId}).`,
       });
       onLogActivity({
         title: `WhatsApp Reply Sent to ${activeMatch.leadName}`,
-        detail: `Delivered matched listings to ${data.to}.`,
+        detail: `Delivered matched listings${mediaNote} to ${data.to}.`,
         category: 'CHANNEL_DISPATCH',
         channelOrTool: 'WhatsApp Business',
       });
@@ -1461,7 +1797,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                       type="text"
                       value={agencyNameInput}
                       onChange={(e) => setAgencyNameInput(e.target.value)}
-                      placeholder="Atelier Estate"
+                      placeholder="Estate Flow Ai"
                       className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3.5 py-2 text-sm text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
                     />
                   </div>
@@ -1524,6 +1860,434 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                   </button>
                 </div>
               </form>
+            </div>
+
+            {/* Customizable AI Lead Qualification Scoring Rules & Tags */}
+            <div className="bg-white border border-zinc-200/80 rounded-xl p-6 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-zinc-100 pb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-zinc-950">
+                    AI Lead Qualification Scoring Rules &amp; Tags
+                  </h2>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Define point bonuses, tier thresholds, custom AI evaluation
+                    instructions, and automatic lead tags applied across intake
+                    and messaging.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleResetQualificationDefaults}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Defaults
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingQualConfig}
+                    onClick={handleSaveQualificationConfig}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    {savingQualConfig ? 'Saving...' : 'Save Rules & Tags'}
+                  </button>
+                </div>
+              </div>
+
+              {qualNotice && (
+                <div
+                  className={`rounded-lg px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                    qualNotice.type === 'success'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                  }`}
+                >
+                  {qualNotice.type === 'success' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{qualNotice.text}</span>
+                </div>
+              )}
+
+              {/* Thresholds & Custom AI Criteria */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-5 grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1">
+                      Base Score
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={80}
+                      value={qualConfig.baseScore}
+                      onChange={(e) =>
+                        setQualConfig((prev) => ({
+                          ...prev,
+                          baseScore: Number(e.target.value) || 45,
+                        }))
+                      }
+                      className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs font-mono tabular-nums text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1">
+                      Hot Tier (&ge;)
+                    </label>
+                    <input
+                      type="number"
+                      min={40}
+                      max={99}
+                      value={qualConfig.hotThreshold}
+                      onChange={(e) =>
+                        setQualConfig((prev) => ({
+                          ...prev,
+                          hotThreshold: Number(e.target.value) || 80,
+                        }))
+                      }
+                      className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs font-mono tabular-nums text-emerald-700 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1">
+                      Warm Tier (&ge;)
+                    </label>
+                    <input
+                      type="number"
+                      min={20}
+                      max={95}
+                      value={qualConfig.warmThreshold}
+                      onChange={(e) =>
+                        setQualConfig((prev) => ({
+                          ...prev,
+                          warmThreshold: Number(e.target.value) || 60,
+                        }))
+                      }
+                      className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs font-mono tabular-nums text-amber-700 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1">
+                    Custom AI Qualification Criteria
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={qualConfig.customAiCriteria}
+                    onChange={(e) =>
+                      setQualConfig((prev) => ({
+                        ...prev,
+                        customAiCriteria: e.target.value,
+                      }))
+                    }
+                    placeholder="Describe buyer signals your AI should prioritize or penalize..."
+                    className="w-full rounded-lg border border-zinc-200 bg-[#FAF9F7] px-3 py-2 text-xs text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none leading-relaxed"
+                  />
+                </div>
+              </div>
+
+              {/* Rules & Tags Editor Split */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2 border-t border-zinc-100">
+                {/* Scoring Rules Column */}
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-zinc-950">
+                        Scoring Rules
+                      </h3>
+                      <p className="text-xs text-zinc-500">
+                        Each matching rule adjusts the lead score and optionally
+                        applies a tag.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddRule}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Rule
+                    </button>
+                  </div>
+
+                  {qualConfig.rules.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-zinc-200 p-6 text-center text-xs text-zinc-500">
+                      No scoring rules configured yet. Click Add Rule to create
+                      your first qualification criterion.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-zinc-100 border border-zinc-200/80 rounded-lg overflow-hidden">
+                      {qualConfig.rules.map((rule) => {
+                        const needsValue =
+                          rule.condition === 'min_amount' ||
+                          rule.condition === 'contains_any';
+                        return (
+                          <div
+                            key={rule.id}
+                            className={`p-3.5 space-y-2.5 transition-colors ${
+                              rule.enabled ? 'bg-white' : 'bg-[#FAF9F7] opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={rule.enabled}
+                                onChange={(e) =>
+                                  handleUpdateRule(rule.id, {
+                                    enabled: e.target.checked,
+                                  })
+                                }
+                                aria-label={`Enable ${rule.label}`}
+                                className="h-4 w-4 rounded border-zinc-300 accent-zinc-950 shrink-0 cursor-pointer"
+                              />
+                              <input
+                                type="text"
+                                value={rule.label}
+                                onChange={(e) =>
+                                  handleUpdateRule(rule.id, {
+                                    label: e.target.value,
+                                  })
+                                }
+                                placeholder="Rule name"
+                                className="flex-1 min-w-0 rounded-md border border-zinc-200 bg-[#FAF9F7] px-2.5 py-1.5 text-xs font-medium text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                              />
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span className="text-[11px] text-zinc-500">
+                                  Pts
+                                </span>
+                                <input
+                                  type="number"
+                                  min={-50}
+                                  max={50}
+                                  value={rule.points}
+                                  onChange={(e) =>
+                                    handleUpdateRule(rule.id, {
+                                      points: Number(e.target.value) || 0,
+                                    })
+                                  }
+                                  className={`w-16 rounded-md border border-zinc-200 bg-[#FAF9F7] px-2 py-1.5 text-xs font-mono font-semibold tabular-nums text-right focus:bg-white focus:border-zinc-900 focus:outline-none ${
+                                    rule.points >= 0
+                                      ? 'text-emerald-700'
+                                      : 'text-rose-700'
+                                  }`}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveRule(rule.id)}
+                                title="Delete rule"
+                                className="p-1.5 rounded-md text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pl-6">
+                              <select
+                                value={rule.field}
+                                onChange={(e) =>
+                                  handleUpdateRule(rule.id, {
+                                    field: e.target.value as QualificationRuleField,
+                                  })
+                                }
+                                className="sm:col-span-3 rounded-md border border-zinc-200 bg-[#FAF9F7] px-2 py-1.5 text-[11px] text-zinc-800 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                              >
+                                <option value="budget">Budget</option>
+                                <option value="timeline">Timeline</option>
+                                <option value="contact">Contact Info</option>
+                                <option value="intent">Property / Intent</option>
+                                <option value="keywords">Any Inquiry Text</option>
+                              </select>
+
+                              <select
+                                value={rule.condition}
+                                onChange={(e) =>
+                                  handleUpdateRule(rule.id, {
+                                    condition: e.target
+                                      .value as QualificationRuleCondition,
+                                  })
+                                }
+                                className="sm:col-span-3 rounded-md border border-zinc-200 bg-[#FAF9F7] px-2 py-1.5 text-[11px] text-zinc-800 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                              >
+                                <option value="min_amount">At least ($)</option>
+                                <option value="contains_any">Contains keywords</option>
+                                <option value="has_phone_and_email">
+                                  Has phone &amp; email
+                                </option>
+                                <option value="has_phone_or_email">
+                                  Has phone or email
+                                </option>
+                                <option value="not_empty">Is provided</option>
+                              </select>
+
+                              <input
+                                type="text"
+                                disabled={!needsValue}
+                                value={needsValue ? rule.value : ''}
+                                onChange={(e) =>
+                                  handleUpdateRule(rule.id, {
+                                    value: e.target.value,
+                                  })
+                                }
+                                placeholder={
+                                  rule.condition === 'min_amount'
+                                    ? 'e.g. 500000'
+                                    : needsValue
+                                    ? 'Comma-separated keywords'
+                                    : 'No value needed'
+                                }
+                                className="sm:col-span-3 rounded-md border border-zinc-200 bg-[#FAF9F7] px-2.5 py-1.5 text-[11px] text-zinc-800 disabled:opacity-45 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                              />
+
+                              <select
+                                value={rule.tag || ''}
+                                onChange={(e) =>
+                                  handleUpdateRule(rule.id, {
+                                    tag: e.target.value || undefined,
+                                  })
+                                }
+                                className="sm:col-span-3 rounded-md border border-zinc-200 bg-[#FAF9F7] px-2 py-1.5 text-[11px] text-zinc-800 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                              >
+                                <option value="">No auto-tag</option>
+                                {qualConfig.availableTags.map((t) => (
+                                  <option key={t.id} value={t.name}>
+                                    Tag: {t.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom Lead Tags Library Column */}
+                <div className="lg:col-span-5 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-950">
+                      Lead Tags Library
+                    </h3>
+                    <p className="text-xs text-zinc-500">
+                      Tags can be linked to scoring rules or triggered
+                      automatically by buyer keywords.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-zinc-100 border border-zinc-200/80 rounded-lg overflow-hidden">
+                    {qualConfig.availableTags.map((tag) => {
+                      const style =
+                        TAG_COLOR_STYLES[tag.color] || TAG_COLOR_STYLES.slate;
+                      return (
+                        <div
+                          key={tag.id}
+                          className="p-3 bg-white flex flex-col gap-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${style.badge}`}
+                            >
+                              <Tag className="w-3 h-3" />
+                              {tag.name}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <select
+                                value={tag.color}
+                                onChange={(e) =>
+                                  handleUpdateTag(tag.id, {
+                                    color: e.target.value as LeadTagColor,
+                                  })
+                                }
+                                aria-label={`Color for ${tag.name}`}
+                                className="rounded border border-zinc-200 bg-[#FAF9F7] px-2 py-1 text-[11px] text-zinc-700 focus:outline-none"
+                              >
+                                <option value="emerald">Emerald</option>
+                                <option value="blue">Blue</option>
+                                <option value="violet">Violet</option>
+                                <option value="amber">Amber</option>
+                                <option value="rose">Rose</option>
+                                <option value="slate">Slate</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveTag(tag.id)}
+                                title="Remove tag"
+                                className="p-1 rounded text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="text"
+                            value={tag.keywords || ''}
+                            onChange={(e) =>
+                              handleUpdateTag(tag.id, {
+                                keywords: e.target.value,
+                              })
+                            }
+                            placeholder="Optional auto-apply keywords (e.g. investor, roi)"
+                            className="w-full rounded-md border border-zinc-200 bg-[#FAF9F7] px-2.5 py-1.5 text-[11px] text-zinc-800 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Add Custom Tag Bar */}
+                  <div className="rounded-lg border border-zinc-200/80 bg-[#FAF9F7] p-3 space-y-2">
+                    <div className="text-[11px] font-medium text-zinc-700">
+                      Create New Tag
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newTagName}
+                        onChange={(e) => setNewTagName(e.target.value)}
+                        placeholder="Tag name (e.g. Relocation)"
+                        className="flex-1 min-w-0 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                      />
+                      <select
+                        value={newTagColor}
+                        onChange={(e) =>
+                          setNewTagColor(e.target.value as LeadTagColor)
+                        }
+                        className="rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs text-zinc-800 focus:border-zinc-900 focus:outline-none"
+                      >
+                        <option value="emerald">Emerald</option>
+                        <option value="blue">Blue</option>
+                        <option value="violet">Violet</option>
+                        <option value="amber">Amber</option>
+                        <option value="rose">Rose</option>
+                        <option value="slate">Slate</option>
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newTagKeywords}
+                        onChange={(e) => setNewTagKeywords(e.target.value)}
+                        placeholder="Auto-apply keywords (optional)"
+                        className="flex-1 min-w-0 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddTag}
+                        disabled={!newTagName.trim()}
+                        className="inline-flex items-center gap-1 rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-45 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Tag
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Interactive Test & Existing Lead Matching Grid (Segmented Single Left Panel) */}
@@ -1755,6 +2519,45 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                         <p className="text-xs text-zinc-600 mt-1">
                           {activeMatch.qualification.summary}
                         </p>
+                        {Array.isArray(activeMatch.qualification.tags) &&
+                          activeMatch.qualification.tags.length > 0 && (
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                              {activeMatch.qualification.tags.map((tagName) => {
+                                const matchedDef = qualConfig.availableTags.find(
+                                  (t) =>
+                                    t.name.toLowerCase() ===
+                                    tagName.toLowerCase()
+                                );
+                                const style =
+                                  TAG_COLOR_STYLES[
+                                    matchedDef?.color || 'slate'
+                                  ] || TAG_COLOR_STYLES.slate;
+                                return (
+                                  <span
+                                    key={tagName}
+                                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${style.badge}`}
+                                  >
+                                    <Tag className="w-2.5 h-2.5" />
+                                    {tagName}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        {Array.isArray(
+                          activeMatch.qualification.matchedRuleReasons
+                        ) &&
+                          activeMatch.qualification.matchedRuleReasons.length >
+                            0 && (
+                            <div className="mt-2 text-[11px] text-zinc-500">
+                              <span className="font-medium text-zinc-700">
+                                Rules triggered:
+                              </span>{' '}
+                              {activeMatch.qualification.matchedRuleReasons.join(
+                                ' · '
+                              )}
+                            </div>
+                          )}
                       </div>
                       <div className="text-right shrink-0">
                         <div className="text-2xl font-semibold text-zinc-950 font-mono tabular-nums">
@@ -1800,7 +2603,7 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500">
                                     <span className="inline-flex items-center gap-1">
                                       <MapPin className="w-3 h-3" />
-                                      {prop.neighborhood}
+                                      {[prop.address, prop.neighborhood].filter(Boolean).join(', ')}
                                     </span>
                                     {prop.beds > 0 && (
                                       <span className="inline-flex items-center gap-1 tabular-nums">
@@ -1814,7 +2617,29 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                                         {prop.baths} ba
                                       </span>
                                     )}
+                                    {prop.sqft && (
+                                      <span className="tabular-nums">
+                                        {prop.sqft} sq ft
+                                      </span>
+                                    )}
                                   </div>
+                                  {((prop.images && prop.images.length > 0) || prop.video) && (
+                                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                      {prop.images?.slice(0, 4).map((imgUrl, idx) => (
+                                        <img
+                                          key={`${prop.id}-thumb-${idx}`}
+                                          src={imgUrl}
+                                          alt={`${prop.title} ${idx + 1}`}
+                                          className="w-10 h-8 rounded object-cover border border-zinc-200"
+                                        />
+                                      ))}
+                                      {prop.video && (
+                                        <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-zinc-100 text-zinc-700 border border-zinc-200">
+                                          Walkthrough Video Ready
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                   <p className="text-xs text-zinc-500 mt-1">
                                     {prop.reason}
                                   </p>
@@ -2421,48 +3246,131 @@ export const LeadIntakeAndWhatsAppView: React.FC<
                   </p>
                 </div>
               ) : (
-                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                  {waStatus.recentMessages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      className="rounded-lg border border-zinc-200/80 p-3.5 flex items-start justify-between gap-3"
-                    >
-                      <div className="min-w-0 flex items-start gap-2.5">
-                        <div
-                          className={`mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                            msg.direction === 'inbound'
-                              ? 'bg-blue-50 text-blue-700'
-                              : 'bg-emerald-50 text-emerald-700'
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All' },
+                        { id: 'LEAD', label: 'Leads' },
+                        { id: 'NORMAL', label: 'Daily Messages' },
+                        { id: 'PROMOTIONAL', label: 'Promotional' },
+                      ] as const
+                    ).map((tab) => {
+                      const count =
+                        tab.id === 'ALL'
+                          ? waStatus.recentMessages.length
+                          : waStatus.recentMessages.filter(
+                              (m) => m.classification?.category === tab.id
+                            ).length;
+                      const active = waActivityFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setWaActivityFilter(tab.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'border-zinc-950 bg-zinc-950 text-white'
+                              : 'border-zinc-200 bg-[#FAF9F7] text-zinc-700 hover:bg-zinc-100'
                           }`}
                         >
-                          {msg.direction === 'inbound' ? (
-                            <ArrowDownLeft className="w-3.5 h-3.5" />
-                          ) : (
-                            <ArrowUpRight className="w-3.5 h-3.5" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-zinc-950">
-                              {msg.name}
-                            </span>
-                            <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
-                              {msg.phone}
+                          <span>{tab.label}</span>
+                          <span
+                            className={`font-mono text-[10px] tabular-nums ${
+                              active ? 'text-zinc-300' : 'text-zinc-500'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                    {(() => {
+                      const filteredWa =
+                        waActivityFilter === 'ALL'
+                          ? waStatus.recentMessages
+                          : waStatus.recentMessages.filter(
+                              (m) => m.classification?.category === waActivityFilter
+                            );
+                      if (filteredWa.length === 0) {
+                        return (
+                          <div className="py-6 text-center text-xs text-zinc-500">
+                            No messages in this category yet.
+                          </div>
+                        );
+                      }
+                      return filteredWa.map((msg) => {
+                        const cls = msg.classification;
+                        const clsLabel =
+                          cls?.category === 'LEAD'
+                            ? 'Lead'
+                            : cls?.category === 'PROMOTIONAL'
+                            ? 'Promotional'
+                            : cls?.category === 'NORMAL'
+                            ? 'Daily Message'
+                            : null;
+                        const clsStyle =
+                          cls?.category === 'LEAD'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : cls?.category === 'PROMOTIONAL'
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-zinc-200 bg-zinc-100 text-zinc-600';
+
+                        return (
+                          <div
+                            key={msg.id}
+                            className="rounded-lg border border-zinc-200/80 p-3.5 flex items-start justify-between gap-3"
+                          >
+                            <div className="min-w-0 flex items-start gap-2.5">
+                              <div
+                                className={`mt-0.5 w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                  msg.direction === 'inbound'
+                                    ? 'bg-blue-50 text-blue-700'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {msg.direction === 'inbound' ? (
+                                  <ArrowDownLeft className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ArrowUpRight className="w-3.5 h-3.5" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-semibold text-zinc-950">
+                                    {msg.name}
+                                  </span>
+                                  {clsLabel && (
+                                    <span
+                                      title={cls?.reason || ''}
+                                      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider shrink-0 ${clsStyle}`}
+                                    >
+                                      {clsLabel}
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                                    {msg.phone}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-zinc-600 mt-1 whitespace-pre-wrap break-words">
+                                  {msg.body}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
+                              {new Date(msg.timestamp).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
                             </span>
                           </div>
-                          <p className="text-xs text-zinc-600 mt-1 whitespace-pre-wrap break-words">
-                            {msg.body}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
-                        {new Date(msg.timestamp).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-                  ))}
+                        );
+                      });
+                    })()}
+                  </div>
                 </div>
               )}
             </div>

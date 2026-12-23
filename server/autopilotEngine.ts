@@ -34,6 +34,22 @@ import {
   fetchCalendarBookingsViaNangoProxy,
 } from './nangoRouter';
 import { getWhatsAppQrState } from './whatsappQrService';
+import {
+  classifyMessagesBatch,
+  type ClassifyMessageInput,
+} from './messageClassifier';
+import {
+  normalizeQualificationConfig,
+  evaluateQualificationRules,
+} from './leadQualificationRules';
+import {
+  buildPropertyContextForPrompt,
+  ensureReplyIncludesPropertyDetails,
+  formatFullPropertyDossierText,
+  isPropertyInquiryMessage,
+  matchPropertiesWithFullDetails,
+  selectPropertiesForInquiry,
+} from './propertyDetailsHelper';
 
 const GRAPH_BASE = 'https://graph.facebook.com/v21.0';
 const BASELINE_WINDOW_MS = 60 * 60 * 1000;
@@ -84,6 +100,8 @@ interface UpsertLeadInput {
   budget: string;
   propertyInterest: string;
   score: number;
+  tags?: string[];
+  matchedRuleReasons?: string[];
   lastContacted: string;
   notes: string;
   matchedProperties: any[];
@@ -313,33 +331,7 @@ function resolveAiCredentials(
 }
 
 function matchTopProperties(queryText: string, properties: any[]) {
-  const q = queryText.toLowerCase();
-  const words = q.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
-  return (Array.isArray(properties) ? properties : [])
-    .filter((p) => p && String(p.status || 'Active').toLowerCase() !== 'sold')
-    .map((p: any) => {
-      let score = 68;
-      const title = String(p.title || '').toLowerCase();
-      const hood = String(p.neighborhood || p.address || '').toLowerCase();
-      for (const w of words) {
-        if (title.includes(w) || hood.includes(w)) score += 9;
-      }
-      if (String(p.status || 'Active').toLowerCase() === 'active') score += 5;
-      return {
-        id: String(p.id || ''),
-        title: String(p.title || 'Featured Listing'),
-        neighborhood: String(p.neighborhood || p.address || 'Prime Location'),
-        priceFormatted:
-          String(p.priceFormatted || '') ||
-          (p.price ? `$${Number(p.price).toLocaleString()}` : 'Price on request'),
-        beds: Number(p.beds || 0),
-        baths: Number(p.baths || 0),
-        matchScore: Math.min(98, score),
-        reason: 'Matched from active portfolio',
-      };
-    })
-    .sort((a, b) => b.matchScore - a.matchScore)
-    .slice(0, 3);
+  return matchPropertiesWithFullDetails(queryText, properties, '', 3);
 }
 
 async function generateChannelAutoReply(params: {
@@ -352,21 +344,49 @@ async function generateChannelAutoReply(params: {
   assistantPrompt?: string;
   properties: any[];
   deps: LeadIntakeRouterDeps;
-}): Promise<{ replyText: string; score: number; summary: string; matchedProperties: any[] }> {
-  const matchedProperties = matchTopProperties(
-    `${params.subject || ''} ${params.incomingText}`,
-    params.properties
-  );
-  const top = matchedProperties[0];
+}): Promise<{
+  replyText: string;
+  score: number;
+  tags: string[];
+  matchedRuleReasons: string[];
+  summary: string;
+  matchedProperties: any[];
+}> {
+  const combinedQuery = `${params.subject || ''} ${params.incomingText}`.trim();
+  const matchedProperties = matchTopProperties(combinedQuery, params.properties);
+  const targets = selectPropertiesForInquiry(combinedQuery, matchedProperties);
+  const top = targets[0];
+  const askingProperty =
+    isPropertyInquiryMessage(combinedQuery, params.properties) ||
+    matchedProperties.length > 0;
   const first = (params.senderName || 'there').replace(/^@/, '').split(/\s+/)[0] || 'there';
+
+  const tenantVault = loadTenantVault(params.tenantId) as any;
+  const qualConfig = normalizeQualificationConfig(
+    tenantVault?.configs?.lead_form?.qualificationConfig
+  );
+  const ruleEval = evaluateQualificationRules(
+    {
+      name: params.senderName,
+      propertyInterest: combinedQuery,
+      notes: params.incomingText,
+    },
+    qualConfig
+  );
+
+  const dossierBlock = targets
+    .map((prop) => formatFullPropertyDossierText(prop, { includeMediaUrls: true }))
+    .join('\n\n');
 
   const fallbackReply =
     params.channel === 'instagram_comment' || params.channel === 'facebook_comment'
       ? `Thanks for reaching out, ${first}! ${
           top
-            ? `${top.title} in ${top.neighborhood} (${top.priceFormatted}) is currently available.`
+            ? `${top.title} (${[top.address, top.neighborhood].filter(Boolean).join(', ')}) — ${top.priceFormatted}${
+                top.beds ? `, ${top.beds}bd/${top.baths}ba` : ''
+              }${top.sqft ? `, ${top.sqft} sqft` : ''} is currently ${top.status}.`
             : 'Our latest listings are available for private tours.'
-        } Send us a quick DM and we will share full details right away!`
+        } Send us a quick DM and we will share all photos, walkthrough video, and tour times right away!`
       : params.channel === 'email'
       ? [
           `Hi ${first},`,
@@ -374,8 +394,10 @@ async function generateChannelAutoReply(params: {
           params.subject
             ? `Thank you for your email regarding "${params.subject}".`
             : `Thank you for contacting ${params.agencyName}.`,
-          top
-            ? `Based on your note, ${top.title} in ${top.neighborhood} (${top.priceFormatted}) looks like a strong fit.`
+          dossierBlock
+            ? `Here are the complete details, photos, and walkthrough video for ${
+                targets.length === 1 ? targets[0].title : 'our matching properties'
+              }:\n\n${dossierBlock}`
             : `I would be glad to share our matching properties tailored to your preferences.`,
           '',
           'Would you like to schedule a quick call or private viewing this week?',
@@ -383,12 +405,14 @@ async function generateChannelAutoReply(params: {
           `Best regards,\n${params.agencyName} Advisory Team`,
         ].join('\n')
       : `Hi ${first}! Thanks for messaging ${params.agencyName}. ${
-          top
-            ? `We have ${top.title} in ${top.neighborhood} (${top.priceFormatted}) available—would you like the details or viewing times this week?`
-            : `What budget and preferred neighborhood are you looking at so I can share our best matching homes?`
+          dossierBlock
+            ? `Here are all details, photos, and walkthrough video for ${
+                targets.length === 1 ? targets[0].title : 'our matching properties'
+              }:\n\n${dossierBlock}\n\nWould you like to book a viewing slot?`
+            : `What budget and preferred neighborhood are you looking at so I can share full property details, photos, and video?`
         }`;
 
-  const fallbackScore = params.incomingText.length > 20 ? 84 : 74;
+  const fallbackScore = Math.max(ruleEval.score, params.incomingText.length > 20 ? 78 : 68);
   const fallbackSummary = `Inbound inquiry on ${params.channel.replace('_', ' ')}: "${params.incomingText.slice(0, 100)}"`;
 
   const aiCreds = resolveAiCredentials(params.tenantId, params.deps);
@@ -396,30 +420,35 @@ async function generateChannelAutoReply(params: {
     return {
       replyText: fallbackReply,
       score: fallbackScore,
+      tags: ruleEval.tags,
+      matchedRuleReasons: ruleEval.matchedRuleReasons,
       summary: fallbackSummary,
       matchedProperties,
     };
   }
 
   try {
-    const inventorySummary = matchedProperties
-      .map(
-        (p) => `- ${p.title} (${p.neighborhood}, ${p.priceFormatted}, ${p.beds}bd/${p.baths}ba)`
-      )
-      .join('\n');
+    const inventorySummary = buildPropertyContextForPrompt(params.properties, 10);
 
     const channelRules =
       params.channel === 'email'
-        ? `Write a concise, polite email reply in plain text (no markdown asterisks). Sign off cleanly as "${params.agencyName} Advisory Team".`
+        ? `Write a concise, polite email reply in plain text (no markdown asterisks). Whenever the buyer asks about any property, include ALL details (title, highlight tag, status, full address, neighborhood, price, beds, baths, sqft, available tour slots) plus all photo URLs and the walkthrough video URL. Sign off cleanly as "${params.agencyName} Advisory Team".`
         : params.channel.includes('comment')
-        ? `Write a brief, warm public comment reply (1-2 sentences max) inviting them to message/DM for tour times and brochure.`
-        : `Write a natural, friendly DM reply (2-3 short sentences max, plain text) matching their language and asking one easy next-step question.`;
+        ? `Write a brief, warm public comment reply (1-2 sentences max) sharing key specs/price of the property and inviting them to DM for all photos, video, and tour slots.`
+        : `Write a natural, friendly DM reply (plain text). Whenever the buyer asks about any property, include ALL details of the property (title, address, neighborhood, price, beds, baths, sqft, status, showing slots) plus all photo URLs and walkthrough video URL, and ask one easy next-step question.`;
 
+    const availableTagNames = qualConfig.availableTags.map((t) => t.name);
     const systemInstruction = [
       `You are an AI real estate advisor at ${params.agencyName} responding automatically to a buyer inquiry.`,
       channelRules,
+      qualConfig.customAiCriteria
+        ? `Qualification Criteria: ${qualConfig.customAiCriteria}`
+        : '',
+      availableTagNames.length > 0
+        ? `Allowed Lead Tags: ${availableTagNames.join(', ')}`
+        : '',
       params.assistantPrompt ? `Brokerage Instructions: ${params.assistantPrompt}` : '',
-      `Return ONLY valid JSON: { "reply": string, "score": number, "summary": string }`,
+      `Return ONLY valid JSON: { "reply": string, "score": number, "tags": string[], "summary": string }`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -428,7 +457,11 @@ async function generateChannelAutoReply(params: {
       `Buyer Name: ${params.senderName}`,
       params.subject ? `Subject: ${params.subject}` : '',
       `Message: ${params.incomingText || 'Interested in available listings'}`,
-      `Matching Active Listings:\n${inventorySummary || 'Portfolio ready upon request.'}`,
+      `Active Listings (full specs, photos & video):\n${
+        inventorySummary.length > 0
+          ? JSON.stringify(inventorySummary)
+          : 'Portfolio ready upon request.'
+      }`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -449,16 +482,38 @@ async function generateChannelAutoReply(params: {
     );
 
     const data = llmOutcome?.data;
-    const reply = sanitizeText(data?.reply, 1400);
+    const rawReply = sanitizeText(data?.reply, 2600);
+    const isComment = params.channel.includes('comment');
+    const reply =
+      rawReply.length >= 10
+        ? !isComment && askingProperty && matchedProperties.length > 0
+          ? ensureReplyIncludesPropertyDetails(
+              rawReply,
+              matchedProperties,
+              combinedQuery,
+              { includeMediaUrls: true }
+            )
+          : rawReply
+        : fallbackReply;
+
     const score =
       typeof data?.score === 'number' && data.score >= 1 && data.score <= 100
         ? Math.round(data.score)
         : fallbackScore;
     const summary = sanitizeText(data?.summary, 220) || fallbackSummary;
+    const tagSet = new Set<string>(ruleEval.tags);
+    if (Array.isArray(data?.tags)) {
+      for (const rawTag of data.tags.slice(0, 6)) {
+        const clean = sanitizeText(rawTag, 32);
+        if (clean) tagSet.add(clean);
+      }
+    }
 
     return {
-      replyText: reply.length >= 10 ? reply : fallbackReply,
+      replyText: reply,
       score,
+      tags: Array.from(tagSet).slice(0, 8),
+      matchedRuleReasons: ruleEval.matchedRuleReasons,
       summary,
       matchedProperties,
     };
@@ -466,6 +521,8 @@ async function generateChannelAutoReply(params: {
     return {
       replyText: fallbackReply,
       score: fallbackScore,
+      tags: ruleEval.tags,
+      matchedRuleReasons: ruleEval.matchedRuleReasons,
       summary: fallbackSummary,
       matchedProperties,
     };
@@ -556,6 +613,12 @@ function mergeLeadsIntoWorkspace(
 
     if (idx >= 0) {
       const prev = out[idx];
+      const mergedTags = Array.from(
+        new Set([
+          ...(Array.isArray(prev.tags) ? prev.tags : []),
+          ...(Array.isArray(leadPayload.tags) ? leadPayload.tags : []),
+        ])
+      ).slice(0, 8);
       out[idx] = {
         ...prev,
         name: prev.name || leadPayload.name,
@@ -563,6 +626,11 @@ function mergeLeadsIntoWorkspace(
           Number(prev.qualificationScore || 0),
           leadPayload.score
         ),
+        tags: mergedTags,
+        matchedRuleReasons:
+          leadPayload.matchedRuleReasons && leadPayload.matchedRuleReasons.length > 0
+            ? leadPayload.matchedRuleReasons
+            : prev.matchedRuleReasons,
         matchedProperties:
           leadPayload.matchedProperties.length > 0
             ? leadPayload.matchedProperties
@@ -583,6 +651,10 @@ function mergeLeadsIntoWorkspace(
         timeline: 'Within 30 Days',
         propertyInterest: leadPayload.propertyInterest,
         qualificationScore: leadPayload.score,
+        tags: Array.isArray(leadPayload.tags) ? leadPayload.tags : [],
+        matchedRuleReasons: Array.isArray(leadPayload.matchedRuleReasons)
+          ? leadPayload.matchedRuleReasons
+          : [],
         status: 'AI Qualified',
         assignedEmployeeId: 'marcus',
         assignedHumanAgentId: humanAgents[0]?.id || undefined,
@@ -603,6 +675,8 @@ interface SharedSyncContext {
   initialVault: any;
   state: AutopilotSettings;
   properties: any[];
+  existingLeadEmails: Set<string>;
+  existingLeadPhones: Set<string>;
   agencyName: string;
   nowMs: number;
   seenSet: Set<string>;
@@ -653,16 +727,22 @@ async function syncEmailChannel(ctx: SharedSyncContext): Promise<ChannelSyncDelt
     }
 
     const isSeeded = Boolean(ctx.state.seededChannels.email);
-    const toProcessForReply: any[] = [];
-    let baselineLeadsAdded = 0;
-    let firstSeedRepliesAllowed = 3;
+    const candidateEmails: Array<{
+      msg: any;
+      key: string;
+      parsed: { name: string; email: string };
+      isRecent: boolean;
+    }> = [];
 
     for (const msg of inboxMessages) {
       const key = `email:${msg.id}`;
       if (ctx.seenSet.has(key)) continue;
 
       const parsed = parseEmailSender(msg.from || '');
-      if (isAutomatedEmailSender(parsed.email, selfEmail)) {
+      if (
+        !parsed.email ||
+        (selfEmail && parsed.email.toLowerCase().trim() === selfEmail.toLowerCase().trim())
+      ) {
         delta.seenAdds.push(key);
         continue;
       }
@@ -670,6 +750,43 @@ async function syncEmailChannel(ctx: SharedSyncContext): Promise<ChannelSyncDelt
       const msgMs = parseTimestampMs(msg.date || '');
       const isRecent = msgMs > 0 && ctx.nowMs - msgMs <= BASELINE_WINDOW_MS;
       delta.seenAdds.push(key);
+      candidateEmails.push({ msg, key, parsed, isRecent });
+    }
+
+    const emailClassifications =
+      candidateEmails.length > 0
+        ? await classifyMessagesBatch({
+            tenantId: ctx.tenantId,
+            items: candidateEmails.map(({ msg, parsed }) => ({
+              id: String(msg.id || ''),
+              channel: 'email' as const,
+              senderName: parsed.name,
+              senderAddress: parsed.email,
+              subject: msg.subject,
+              body: msg.snippet,
+              labelIds: Array.isArray(msg.labelIds) ? msg.labelIds : undefined,
+              hasListUnsubscribe: Boolean(msg.hasListUnsubscribe),
+              isBulkPrecedence: Boolean(msg.isBulkPrecedence),
+              isExistingLeadThread: ctx.existingLeadEmails.has(
+                parsed.email.toLowerCase()
+              ),
+            })),
+            deps: ctx.deps,
+            timeoutMs: 6500,
+          })
+        : [];
+
+    const toProcessForReply: any[] = [];
+    let baselineLeadsAdded = 0;
+    let firstSeedRepliesAllowed = 3;
+
+    for (let i = 0; i < candidateEmails.length; i++) {
+      const { msg, key, parsed, isRecent } = candidateEmails[i];
+      const cls = emailClassifications[i];
+      if (!cls || cls.category !== 'LEAD') {
+        // Normal daily messages and promotional emails are skipped cleanly
+        continue;
+      }
 
       if (!isSeeded && !isRecent) {
         if (baselineLeadsAdded < 10) {
@@ -684,9 +801,9 @@ async function syncEmailChannel(ctx: SharedSyncContext): Promise<ChannelSyncDelt
             budget: 'Inquired via Gmail',
             propertyInterest:
               matched[0]?.title || sanitizeText(msg.subject, 80) || 'Email Inquiry',
-            score: 80,
+            score: Math.max(78, cls.confidence || 80),
             lastContacted: 'Received in Gmail inbox',
-            notes: `[Gmail] ${sanitizeText(msg.subject, 90)} — ${sanitizeText(msg.snippet, 120)}`,
+            notes: `[Gmail · ${cls.reason}] ${sanitizeText(msg.subject, 90)} — ${sanitizeText(msg.snippet, 120)}`,
             matchedProperties: matched,
           });
           delta.leadsCaptured += 1;
@@ -695,7 +812,7 @@ async function syncEmailChannel(ctx: SharedSyncContext): Promise<ChannelSyncDelt
             channel: 'Gmail',
             type: 'received_lead',
             sender: parsed.name,
-            summary: `Imported email inquiry: "${sanitizeText(msg.subject, 80)}"`,
+            summary: `Lead email classified: "${sanitizeText(msg.subject, 80)}"`,
             timestamp: new Date().toISOString(),
           });
         }
@@ -740,6 +857,8 @@ async function syncEmailChannel(ctx: SharedSyncContext): Promise<ChannelSyncDelt
         notes: `${ai.summary} (Subject: "${sanitizeText(msg.subject, 90)}")`,
         matchedProperties: ai.matchedProperties,
         suggestedReply: ai.replyText,
+        tags: ai.tags,
+        matchedRuleReasons: ai.matchedRuleReasons,
       });
       delta.leadsCaptured += 1;
       delta.events.push({
@@ -903,7 +1022,7 @@ async function syncInstagramChannel(ctx: SharedSyncContext): Promise<ChannelSync
     ]);
 
     const isIgDmSeeded = Boolean(ctx.state.seededChannels.instagram_dms);
-    const dmTargets: any[] = [];
+    const dmCandidates: any[] = [];
     for (const conv of dmFetch) {
       const sortedMsgs = sortMessagesNewestFirst(
         Array.isArray(conv.messages) ? conv.messages : []
@@ -918,8 +1037,33 @@ async function syncInstagramChannel(ctx: SharedSyncContext): Promise<ChannelSync
       delta.seenAdds.push(key);
       if (!isIgDmSeeded && !isRecent) continue;
 
-      dmTargets.push({ conv, latest, key });
+      dmCandidates.push({ conv, latest, key });
     }
+
+    const dmClassifications =
+      dmCandidates.length > 0
+        ? await classifyMessagesBatch({
+            tenantId: ctx.tenantId,
+            items: dmCandidates.map(({ conv, latest }): ClassifyMessageInput => {
+              const handle = conv.participantUsername || conv.participantName || conv.participantId;
+              return {
+                id: String(latest.id || ''),
+                channel: 'instagram_dm',
+                senderName: conv.participantName || handle,
+                senderAddress: handle,
+                body: latest.text,
+                isExistingLeadThread:
+                  (Array.isArray(conv.messages) && conv.messages.length > 1) ||
+                  ctx.existingLeadPhones.has(String(handle).toLowerCase()),
+              };
+            }),
+            deps: ctx.deps,
+            timeoutMs: 5500,
+          })
+        : [];
+    const dmTargets = dmCandidates.filter(
+      (_item, idx) => dmClassifications[idx]?.category === 'LEAD'
+    );
 
     await mapWithConcurrency(dmTargets, 4, async ({ conv, latest, key }) => {
       const label = conv.participantUsername || conv.participantName || conv.participantId;
@@ -948,6 +1092,8 @@ async function syncInstagramChannel(ctx: SharedSyncContext): Promise<ChannelSync
         notes: `${ai.summary} (${label}: "${sanitizeText(latest.text, 120)}")`,
         matchedProperties: ai.matchedProperties,
         suggestedReply: ai.replyText,
+        tags: ai.tags,
+        matchedRuleReasons: ai.matchedRuleReasons,
       });
       delta.leadsCaptured += 1;
       delta.events.push({
@@ -1014,7 +1160,7 @@ async function syncInstagramChannel(ctx: SharedSyncContext): Promise<ChannelSync
     // Instagram Reel / Post Comments
     const isIgCmtSeeded = Boolean(ctx.state.seededChannels.instagram_comments);
     const ownHandleLower = (igDirect?.accountHandle || '').replace(/^@/, '').toLowerCase();
-    const commentTargets: any[] = [];
+    const commentCandidates: any[] = [];
     for (const post of mediaFetch) {
       for (const c of Array.isArray(post.comments) ? post.comments : []) {
         if (!c.id || !c.text) continue;
@@ -1027,9 +1173,28 @@ async function syncInstagramChannel(ctx: SharedSyncContext): Promise<ChannelSync
         const isRecent = cMs > 0 && ctx.nowMs - cMs <= BASELINE_WINDOW_MS;
         delta.seenAdds.push(key);
         if (!isIgCmtSeeded && !isRecent) continue;
-        commentTargets.push({ c, key });
+        commentCandidates.push({ c, key });
       }
     }
+
+    const commentClassifications =
+      commentCandidates.length > 0
+        ? await classifyMessagesBatch({
+            tenantId: ctx.tenantId,
+            items: commentCandidates.map(({ c }): ClassifyMessageInput => ({
+              id: String(c.id || ''),
+              channel: 'instagram_comment',
+              senderName: c.username || 'Instagram Commenter',
+              senderAddress: c.username || '',
+              body: c.text,
+            })),
+            deps: ctx.deps,
+            timeoutMs: 5500,
+          })
+        : [];
+    const commentTargets = commentCandidates.filter(
+      (_item, idx) => commentClassifications[idx]?.category === 'LEAD'
+    );
 
     await mapWithConcurrency(commentTargets, 4, async ({ c, key }) => {
       const ai = await generateChannelAutoReply({
@@ -1055,6 +1220,8 @@ async function syncInstagramChannel(ctx: SharedSyncContext): Promise<ChannelSync
         notes: `${ai.summary} (Comment: "${sanitizeText(c.text, 120)}")`,
         matchedProperties: ai.matchedProperties,
         suggestedReply: ai.replyText,
+        tags: ai.tags,
+        matchedRuleReasons: ai.matchedRuleReasons,
       });
       delta.leadsCaptured += 1;
       delta.events.push({
@@ -1239,7 +1406,7 @@ async function syncFacebookChannel(ctx: SharedSyncContext): Promise<ChannelSyncD
 
     // Messenger DMs
     const isFbDmSeeded = Boolean(ctx.state.seededChannels.facebook_messenger);
-    const fbDmTargets: any[] = [];
+    const fbDmCandidates: any[] = [];
     for (const conv of fbConvos) {
       const sortedMsgs = sortMessagesNewestFirst(
         Array.isArray(conv.messages) ? conv.messages : []
@@ -1254,8 +1421,30 @@ async function syncFacebookChannel(ctx: SharedSyncContext): Promise<ChannelSyncD
       delta.seenAdds.push(key);
       if (!isFbDmSeeded && !isRecent) continue;
 
-      fbDmTargets.push({ conv, latest, key });
+      fbDmCandidates.push({ conv, latest, key });
     }
+
+    const fbDmClassifications =
+      fbDmCandidates.length > 0
+        ? await classifyMessagesBatch({
+            tenantId: ctx.tenantId,
+            items: fbDmCandidates.map(({ conv, latest }): ClassifyMessageInput => ({
+              id: String(latest.id || ''),
+              channel: 'facebook_dm',
+              senderName: conv.participantName || 'Facebook User',
+              senderAddress: String(conv.participantId || ''),
+              body: latest.text,
+              isExistingLeadThread:
+                (Array.isArray(conv.messages) && conv.messages.length > 1) ||
+                ctx.existingLeadPhones.has(String(conv.participantId || '').toLowerCase()),
+            })),
+            deps: ctx.deps,
+            timeoutMs: 5500,
+          })
+        : [];
+    const fbDmTargets = fbDmCandidates.filter(
+      (_item, idx) => fbDmClassifications[idx]?.category === 'LEAD'
+    );
 
     await mapWithConcurrency(fbDmTargets, 4, async ({ conv, latest, key }) => {
       const ai = await generateChannelAutoReply({
@@ -1282,6 +1471,8 @@ async function syncFacebookChannel(ctx: SharedSyncContext): Promise<ChannelSyncD
         notes: `${ai.summary} (Messenger: "${sanitizeText(latest.text, 120)}")`,
         matchedProperties: ai.matchedProperties,
         suggestedReply: ai.replyText,
+        tags: ai.tags,
+        matchedRuleReasons: ai.matchedRuleReasons,
       });
       delta.leadsCaptured += 1;
       delta.events.push({
@@ -1345,7 +1536,7 @@ async function syncFacebookChannel(ctx: SharedSyncContext): Promise<ChannelSyncD
 
     // Facebook Page Post Comments
     const isFbCmtSeeded = Boolean(ctx.state.seededChannels.facebook_comments);
-    const fbCommentTargets: any[] = [];
+    const fbCommentCandidates: any[] = [];
     for (const post of fbPosts) {
       for (const c of Array.isArray(post.comments) ? post.comments : []) {
         if (!c.id || !c.text || c.isFromMe) continue;
@@ -1355,9 +1546,28 @@ async function syncFacebookChannel(ctx: SharedSyncContext): Promise<ChannelSyncD
         const isRecent = cMs > 0 && ctx.nowMs - cMs <= BASELINE_WINDOW_MS;
         delta.seenAdds.push(key);
         if (!isFbCmtSeeded && !isRecent) continue;
-        fbCommentTargets.push({ c, key });
+        fbCommentCandidates.push({ c, key });
       }
     }
+
+    const fbCommentClassifications =
+      fbCommentCandidates.length > 0
+        ? await classifyMessagesBatch({
+            tenantId: ctx.tenantId,
+            items: fbCommentCandidates.map(({ c }): ClassifyMessageInput => ({
+              id: String(c.id || ''),
+              channel: 'facebook_comment',
+              senderName: c.fromName || 'Facebook User',
+              senderAddress: String(c.fromId || ''),
+              body: c.text,
+            })),
+            deps: ctx.deps,
+            timeoutMs: 5500,
+          })
+        : [];
+    const fbCommentTargets = fbCommentCandidates.filter(
+      (_item, idx) => fbCommentClassifications[idx]?.category === 'LEAD'
+    );
 
     await mapWithConcurrency(fbCommentTargets, 4, async ({ c, key }) => {
       const ai = await generateChannelAutoReply({
@@ -1383,6 +1593,8 @@ async function syncFacebookChannel(ctx: SharedSyncContext): Promise<ChannelSyncD
         notes: `${ai.summary} (Comment: "${sanitizeText(c.text, 120)}")`,
         matchedProperties: ai.matchedProperties,
         suggestedReply: ai.replyText,
+        tags: ai.tags,
+        matchedRuleReasons: ai.matchedRuleReasons,
       });
       delta.leadsCaptured += 1;
       delta.events.push({
@@ -1572,12 +1784,25 @@ async function runTenantSyncInternal(
 
   const ws = loadTenantWorkspace(tenantId) || {};
   const properties = Array.isArray(ws.properties) ? ws.properties : [];
-  const agencyName = initialVault.configs?.lead_form?.agencyName || 'Atelier Estate';
+  const existingLeads = Array.isArray(ws.leads) ? ws.leads : [];
+  const existingLeadEmails = new Set<string>(
+    existingLeads
+      .map((l: any) => String(l?.email || '').trim().toLowerCase())
+      .filter((e: string) => e.includes('@'))
+  );
+  const existingLeadPhones = new Set<string>(
+    existingLeads
+      .map((l: any) => String(l?.phone || '').trim().toLowerCase())
+      .filter((p: string) => p && p !== 'not provided')
+  );
+  const agencyName = initialVault.configs?.lead_form?.agencyName || 'Estate Flow Ai';
   const ctx: SharedSyncContext = {
     tenantId,
     initialVault,
     state,
     properties,
+    existingLeadEmails,
+    existingLeadPhones,
     agencyName,
     nowMs: Date.now(),
     seenSet: new Set<string>(state.seenIds),

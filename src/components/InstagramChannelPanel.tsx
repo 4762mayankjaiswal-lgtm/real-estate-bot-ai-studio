@@ -64,6 +64,11 @@ interface IgConversation {
   updatedTime: string;
   latestMessage: string;
   messages: IgConversationMessage[];
+  classification?: {
+    category: 'LEAD' | 'NORMAL' | 'PROMOTIONAL';
+    confidence: number;
+    reason: string;
+  };
 }
 
 interface IgComment {
@@ -162,6 +167,9 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
 
   // Live Inbox & Reels Comments state
   const [feedMode, setFeedMode] = useState<'dms' | 'reels'>('dms');
+  const [dmCategoryFilter, setDmCategoryFilter] = useState<
+    'ALL' | 'LEAD' | 'NORMAL' | 'PROMOTIONAL'
+  >('ALL');
   const [conversations, setConversations] = useState<IgConversation[]>([]);
   const [mediaItems, setMediaItems] = useState<IgMediaItem[]>([]);
   const [loadingFeed, setLoadingFeed] = useState(false);
@@ -1184,39 +1192,117 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
-                {conversations.map((conv) => {
-                  const key = `dm_${conv.conversationId}`;
-                  const imported = importedLabels[key];
-                  const latestBuyerMsg =
-                    conv.messages.find((m) => !m.isFromMe)?.text ||
-                    conv.latestMessage;
-
-                  return (
-                    <div
-                      key={conv.conversationId}
-                      className="rounded-xl border border-slate-200 p-3.5 hover:border-slate-300 transition-colors space-y-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-slate-900 truncate">
-                              {conv.participantName}
-                            </span>
-                            {conv.participantUsername && (
-                              <span className="text-[11px] text-slate-500 truncate">
-                                {conv.participantUsername}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-slate-600 mt-1 line-clamp-2">
-                            {latestBuyerMsg || '(Media or reaction)'}
-                          </p>
-                        </div>
-                        <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                          {formatShortTime(conv.updatedTime)}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-100 pb-3">
+                  {(
+                    [
+                      { id: 'ALL', label: 'All' },
+                      { id: 'LEAD', label: 'Leads' },
+                      { id: 'NORMAL', label: 'Daily Messages' },
+                      { id: 'PROMOTIONAL', label: 'Promotional' },
+                    ] as const
+                  ).map((tab) => {
+                    const count =
+                      tab.id === 'ALL'
+                        ? conversations.length
+                        : conversations.filter(
+                            (c) => c.classification?.category === tab.id
+                          ).length;
+                    const active = dmCategoryFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setDmCategoryFilter(tab.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'border-zinc-950 bg-zinc-950 text-white'
+                            : 'border-zinc-200 bg-[#FAF9F7] text-zinc-700 hover:bg-zinc-100'
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={`font-mono text-[10px] tabular-nums ${
+                            active ? 'text-zinc-300' : 'text-zinc-500'
+                          }`}
+                        >
+                          {count}
                         </span>
-                      </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+                  {(() => {
+                    const filteredConvos =
+                      dmCategoryFilter === 'ALL'
+                        ? conversations
+                        : conversations.filter(
+                            (c) => c.classification?.category === dmCategoryFilter
+                          );
+                    if (filteredConvos.length === 0) {
+                      return (
+                        <div className="py-10 text-center text-xs text-zinc-500">
+                          No Instagram DMs in this category.
+                        </div>
+                      );
+                    }
+                    return filteredConvos.map((conv) => {
+                      const key = `dm_${conv.conversationId}`;
+                      const imported = importedLabels[key];
+                      const latestBuyerMsg =
+                        conv.messages.find((m) => !m.isFromMe)?.text ||
+                        conv.latestMessage;
+                      const cls = conv.classification;
+                      const clsLabel =
+                        cls?.category === 'LEAD'
+                          ? 'Lead'
+                          : cls?.category === 'PROMOTIONAL'
+                          ? 'Promotional'
+                          : cls?.category === 'NORMAL'
+                          ? 'Daily Message'
+                          : null;
+                      const clsStyle =
+                        cls?.category === 'LEAD'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          : cls?.category === 'PROMOTIONAL'
+                          ? 'border-amber-200 bg-amber-50 text-amber-800'
+                          : 'border-zinc-200 bg-zinc-100 text-zinc-600';
+
+                      return (
+                        <div
+                          key={conv.conversationId}
+                          className="rounded-xl border border-slate-200 p-3.5 hover:border-slate-300 transition-colors space-y-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-semibold text-slate-900 truncate">
+                                  {conv.participantName}
+                                </span>
+                                {clsLabel && (
+                                  <span
+                                    title={cls?.reason || ''}
+                                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider shrink-0 ${clsStyle}`}
+                                  >
+                                    {clsLabel}
+                                  </span>
+                                )}
+                                {conv.participantUsername && (
+                                  <span className="text-[11px] text-slate-500 truncate">
+                                    {conv.participantUsername}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-600 mt-1 line-clamp-2">
+                                {latestBuyerMsg || '(Media or reaction)'}
+                              </p>
+                            </div>
+                            <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                              {formatShortTime(conv.updatedTime)}
+                            </span>
+                          </div>
 
                       <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
@@ -1269,9 +1355,11 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
                           Reply with AI
                         </button>
                       </div>
-                    </div>
-                  );
-                })}
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
               </div>
             )
           ) : mediaItems.length === 0 ? (

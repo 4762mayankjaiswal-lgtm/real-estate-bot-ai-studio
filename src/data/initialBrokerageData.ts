@@ -33,7 +33,7 @@ export const INITIAL_EMPLOYEES: AIEmployee[] = [
       'Log a new caller lead named Sophia Loren (+1-310-555-0188) interested in Point Dume',
     ],
     systemPrompt:
-      'You are Clara Sterling, AI Receptionist for Atelier Estate. You attend live phone calls, screen buyers, send SMS/WhatsApp confirmations, add caller leads into the CRM database, and coordinate with our human real estate agents.',
+      'You are Clara Sterling, AI Receptionist for Estate Flow Ai. You attend live phone calls, screen buyers, send SMS/WhatsApp confirmations, add caller leads into the CRM database, and coordinate with our human real estate agents.',
   },
   {
     id: 'elena',
@@ -53,7 +53,7 @@ export const INITIAL_EMPLOYEES: AIEmployee[] = [
       'Email human agent Victoria Sterling with the buyer dossier for Villa Solaris',
     ],
     systemPrompt:
-      'You are Elena Vance, AI Email Replier for Atelier Estate. You write clear, persuasive luxury real estate emails, dispatch them via Gmail, and email human agents when high-value buyers are ready.',
+      'You are Elena Vance, AI Email Replier for Estate Flow Ai. You write clear, persuasive luxury real estate emails, dispatch them via Gmail, and email human agents when high-value buyers are ready.',
   },
   {
     id: 'marcus',
@@ -79,7 +79,7 @@ export const INITIAL_EMPLOYEES: AIEmployee[] = [
       'Assign Henrik Lindqvist to human agent Victoria Sterling and send her an immediate briefing',
     ],
     systemPrompt:
-      'You are Marcus Thorne, AI Lead Manager for Atelier Estate. You receive leads from the agency website and social channels, qualify them, add them to the Leads Database, and hand off qualified buyers to human real estate agents.',
+      'You are Marcus Thorne, AI Lead Manager for Estate Flow Ai. You receive leads from the agency website and social channels, qualify them, add them to the Leads Database, and hand off qualified buyers to human real estate agents.',
   },
   {
     id: 'maya',
@@ -99,7 +99,7 @@ export const INITIAL_EMPLOYEES: AIEmployee[] = [
       'Book a buyer consultation meeting on human agent Alexander Vance’s calendar for The Mercer Penthouse',
     ],
     systemPrompt:
-      'You are Maya Lin, AI Showing Scheduler for Atelier Estate. You book property tours and client meetings directly on Google Calendar and sync with our human real estate agents’ calendars.',
+      'You are Maya Lin, AI Showing Scheduler for Estate Flow Ai. You book property tours and client meetings directly on Google Calendar and sync with our human real estate agents’ calendars.',
   },
   {
     id: 'julian',
@@ -119,7 +119,7 @@ export const INITIAL_EMPLOYEES: AIEmployee[] = [
       'Write a Facebook Lead Ad campaign targeting buyers for Back Bay Boston',
     ],
     systemPrompt:
-      'You are Julian Brooks, AI Social Media Handler for Atelier Estate. You write luxury listing campaigns for Instagram and Facebook.',
+      'You are Julian Brooks, AI Social Media Handler for Estate Flow Ai. You write luxury listing campaigns for Instagram and Facebook.',
   },
   {
     id: 'aria',
@@ -139,7 +139,7 @@ export const INITIAL_EMPLOYEES: AIEmployee[] = [
       'Add a new property listing called "The Beverly Crest Glass Villa" at $11,200,000 with 5 beds and 6 baths',
     ],
     systemPrompt:
-      'You are Aria Rostova, AI Chief of Staff & Geospatial Analyst for Atelier Estate. You run Google Maps neighborhood searches, oversee listings, and brief the managing broker and human agents.',
+      'You are Aria Rostova, AI Chief of Staff & Geospatial Analyst for Estate Flow Ai. You run Google Maps neighborhood searches, oversee listings, and brief the managing broker and human agents.',
   },
 ];
 
@@ -148,12 +148,12 @@ export const INITIAL_HUMAN_AGENTS: HumanAgent[] = [
     id: 'agent-1',
     name: 'Victoria Sterling',
     role: 'Managing Broker & Beverly Hills Partner',
-    email: 'victoria.sterling@atelierestate.com',
+    email: 'victoria.sterling@estateflow.ai',
     phone: '+1 (310) 882-9400',
     whatsapp: '+13108829400',
     specialty: 'Trousdale Estates, Beverly Hills & Malibu Oceanfront',
     avatarInitials: 'VS',
-    calendarId: 'victoria.sterling@atelierestate.com',
+    calendarId: 'victoria.sterling@estateflow.ai',
     calendarConnected: false,
     availability: 'Mon–Sat · 9:00 AM – 7:00 PM PT',
     activeListingsCount: 6,
@@ -163,12 +163,12 @@ export const INITIAL_HUMAN_AGENTS: HumanAgent[] = [
     id: 'agent-2',
     name: 'Alexander Vance',
     role: 'Senior Listing Partner — Manhattan & SoHo',
-    email: 'alexander.vance@atelierestate.com',
+    email: 'alexander.vance@estateflow.ai',
     phone: '+1 (212) 914-3300',
     whatsapp: '+12129143300',
     specialty: 'SoHo Penthouses, Tribeca Lofts & Upper East Side',
     avatarInitials: 'AV',
-    calendarId: 'alexander.vance@atelierestate.com',
+    calendarId: 'alexander.vance@estateflow.ai',
     calendarConnected: false,
     availability: 'Daily · 10:00 AM – 8:00 PM ET',
     activeListingsCount: 5,
@@ -178,12 +178,12 @@ export const INITIAL_HUMAN_AGENTS: HumanAgent[] = [
     id: 'agent-3',
     name: 'Camille Laurent',
     role: 'Private Client & Relocation Director',
-    email: 'camille.laurent@atelierestate.com',
+    email: 'camille.laurent@estateflow.ai',
     phone: '+1 (617) 502-7180',
     whatsapp: '+16175027180',
     specialty: 'Back Bay Boston, Historic Townhouses & International Buyers',
     avatarInitials: 'CL',
-    calendarId: 'camille.laurent@atelierestate.com',
+    calendarId: 'camille.laurent@estateflow.ai',
     calendarConnected: false,
     availability: 'Mon–Fri · 8:30 AM – 6:30 PM ET',
     activeListingsCount: 4,
@@ -587,8 +587,8 @@ export const INITIAL_SCHEDULED_MEETINGS: ScheduledMeetingRecord[] = [
     durationMinutes: 45,
     agentId: 'agent-2',
     agentName: 'Alexander Vance',
-    agentEmail: 'alexander.vance@atelierestate.com',
-    calendarId: 'alexander.vance@atelierestate.com',
+    agentEmail: 'alexander.vance@estateflow.ai',
+    calendarId: 'alexander.vance@estateflow.ai',
     leadId: 'lead-2',
     leadName: 'Sora Takahashi & David Chen',
     leadEmail: 'sora@studio-kengo.io',
@@ -603,8 +603,8 @@ export const INITIAL_SCHEDULED_MEETINGS: ScheduledMeetingRecord[] = [
     durationMinutes: 60,
     agentId: 'agent-1',
     agentName: 'Victoria Sterling',
-    agentEmail: 'victoria.sterling@atelierestate.com',
-    calendarId: 'victoria.sterling@atelierestate.com',
+    agentEmail: 'victoria.sterling@estateflow.ai',
+    calendarId: 'victoria.sterling@estateflow.ai',
     leadId: 'lead-1',
     leadName: 'Henrik Lindqvist',
     leadEmail: 'h.lindqvist@nordiccapital.se',

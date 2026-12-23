@@ -37,8 +37,18 @@ interface UniversalEmailStatus {
   messagesTotal: number | null;
 }
 
+export type InboxClassCategory = 'LEAD' | 'NORMAL' | 'PROMOTIONAL';
+
+export interface InboxMessageClassification {
+  category: InboxClassCategory;
+  confidence: number;
+  reason: string;
+  method?: 'ai' | 'rules';
+}
+
 interface UnifiedInboxItem extends LiveGmailMessageSummary {
   messageId?: string;
+  classification?: InboxMessageClassification;
 }
 
 interface GmailChannelPanelProps {
@@ -156,6 +166,9 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
   const [loadingMoreInbox, setLoadingMoreInbox] = useState(false);
   const [inboxError, setInboxError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<
+    'ALL' | InboxClassCategory
+  >('ALL');
   const [importingId, setImportingId] = useState<string | null>(null);
   const [importedIds, setImportedIds] = useState<Record<string, string>>({});
 
@@ -314,8 +327,41 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             35,
             q || 'in:inbox'
           );
-          messagesCountRef.current = items.length;
-          setMessages(items);
+          let enriched: UnifiedInboxItem[] = items;
+          try {
+            const clsResp = await fetch('/api/ai/classify-messages', {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-LLM-Provider': llmSettings.provider || '',
+                'X-LLM-Model': llmSettings.model || '',
+                'X-LLM-API-Key': llmSettings.apiKey || '',
+                'X-LLM-Base-Url': llmSettings.baseUrl || '',
+                ...getTenantSessionHeaders(),
+              },
+              body: JSON.stringify({
+                items: items.map((m) => ({
+                  id: m.id,
+                  channel: 'email',
+                  from: m.from,
+                  subject: m.subject,
+                  body: m.snippet,
+                })),
+              }),
+            });
+            const clsData = await clsResp.json().catch(() => null);
+            if (clsResp.ok && clsData?.ok && Array.isArray(clsData.classifications)) {
+              enriched = items.map((m, idx) => ({
+                ...m,
+                classification: clsData.classifications[idx],
+              }));
+            }
+          } catch {
+            // non-fatal if classification endpoint is temporarily unavailable
+          }
+          messagesCountRef.current = enriched.length;
+          setMessages(enriched);
           setNextPageToken(null);
           setInboxError(null);
         }
@@ -331,7 +377,15 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
         }
       }
     },
-    [activeMode, googleToken, searchQuery]
+    [
+      activeMode,
+      googleToken,
+      searchQuery,
+      llmSettings.provider,
+      llmSettings.model,
+      llmSettings.apiKey,
+      llmSettings.baseUrl,
+    ]
   );
 
   const loadMoreInbox = useCallback(async () => {
@@ -1194,6 +1248,48 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             </form>
           )}
 
+          {activeMode && messages.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-100 pb-3">
+              {(
+                [
+                  { id: 'ALL', label: 'All' },
+                  { id: 'LEAD', label: 'Leads' },
+                  { id: 'NORMAL', label: 'Daily Messages' },
+                  { id: 'PROMOTIONAL', label: 'Promotional' },
+                ] as const
+              ).map((tab) => {
+                const count =
+                  tab.id === 'ALL'
+                    ? messages.length
+                    : messages.filter(
+                        (m) => m.classification?.category === tab.id
+                      ).length;
+                const active = categoryFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(tab.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'border-zinc-950 bg-zinc-950 text-white'
+                        : 'border-zinc-200 bg-[#FAF9F7] text-zinc-700 hover:bg-zinc-100'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`font-mono text-[10px] tabular-nums ${
+                        active ? 'text-zinc-300' : 'text-zinc-500'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {inboxError && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -1233,72 +1329,116 @@ export const GmailChannelPanel: React.FC<GmailChannelPanelProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
-              {messages.map((msg) => {
-                const sender = parseFromDisplay(msg.from);
-                const importedLabel = importedIds[msg.id];
-                const isImporting = importingId === msg.id;
+              {(() => {
+                const filteredMessages =
+                  categoryFilter === 'ALL'
+                    ? messages
+                    : messages.filter(
+                        (m) => m.classification?.category === categoryFilter
+                      );
+                if (filteredMessages.length === 0) {
+                  return (
+                    <div className="py-10 text-center text-xs text-zinc-500">
+                      No{' '}
+                      {categoryFilter === 'LEAD'
+                        ? 'lead emails'
+                        : categoryFilter === 'NORMAL'
+                        ? 'daily messages'
+                        : 'promotional emails'}{' '}
+                      in this inbox view.
+                    </div>
+                  );
+                }
+                return filteredMessages.map((msg) => {
+                  const sender = parseFromDisplay(msg.from);
+                  const importedLabel = importedIds[msg.id];
+                  const isImporting = importingId === msg.id;
+                  const cls = msg.classification;
+                  const clsLabel =
+                    cls?.category === 'LEAD'
+                      ? 'Lead'
+                      : cls?.category === 'PROMOTIONAL'
+                      ? 'Promotional'
+                      : cls?.category === 'NORMAL'
+                      ? 'Daily Message'
+                      : null;
+                  const clsBadgeStyle =
+                    cls?.category === 'LEAD'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : cls?.category === 'PROMOTIONAL'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-zinc-200 bg-zinc-100 text-zinc-600';
 
-                return (
-                  <div
-                    key={msg.id}
-                    className="rounded-lg border border-zinc-200/80 p-3.5 hover:border-zinc-300 transition-colors space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-zinc-950 truncate">
-                            {sender.name}
-                          </span>
-                          {sender.email && sender.email !== sender.name && (
-                            <span className="text-[11px] text-zinc-500 truncate">
-                              {sender.email}
+                  return (
+                    <div
+                      key={msg.id}
+                      className="rounded-lg border border-zinc-200/80 p-3.5 hover:border-zinc-300 transition-colors space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-semibold text-zinc-950 truncate">
+                              {sender.name}
                             </span>
-                          )}
+                            {clsLabel && (
+                              <span
+                                title={cls?.reason || ''}
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider shrink-0 ${clsBadgeStyle}`}
+                              >
+                                {clsLabel}
+                              </span>
+                            )}
+                            {sender.email && sender.email !== sender.name && (
+                              <span className="text-[11px] text-zinc-500 truncate">
+                                {sender.email}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs font-medium text-zinc-800 mt-0.5 truncate">
+                            {msg.subject}
+                          </div>
                         </div>
-                        <div className="text-xs font-medium text-zinc-800 mt-0.5 truncate">
-                          {msg.subject}
-                        </div>
+                        <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
+                          {formatShortDate(msg.date)}
+                        </span>
                       </div>
-                      <span className="text-[11px] font-mono text-zinc-400 tabular-nums shrink-0">
-                        {formatShortDate(msg.date)}
-                      </span>
+
+                      {msg.snippet && (
+                        <p className="text-xs text-zinc-600 line-clamp-2 leading-relaxed">
+                          {msg.snippet}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={isImporting}
+                          onClick={() => void handleImportEmailAsLead(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          {isImporting ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : importedLabel ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <UserPlus className="w-3 h-3" />
+                          )}
+                          {importedLabel || 'Import as Lead'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleReplyToEmailWithAi(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
+                        >
+                          <Reply className="w-3 h-3" />
+                          Reply with AI
+                        </button>
+                      </div>
                     </div>
-
-                    {msg.snippet && (
-                      <p className="text-xs text-zinc-600 line-clamp-2 leading-relaxed">
-                        {msg.snippet}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={isImporting}
-                        onClick={() => void handleImportEmailAsLead(msg)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                      >
-                        {isImporting ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : importedLabel ? (
-                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                        ) : (
-                          <UserPlus className="w-3 h-3" />
-                        )}
-                        {importedLabel || 'Import as Lead'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleReplyToEmailWithAi(msg)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-zinc-800 whitespace-nowrap cursor-pointer"
-                      >
-                        <Reply className="w-3 h-3" />
-                        Reply with AI
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                });
+              })()}
 
               {nextPageToken && activeMode === 'universal' && (
                 <div className="pt-1 flex justify-center">

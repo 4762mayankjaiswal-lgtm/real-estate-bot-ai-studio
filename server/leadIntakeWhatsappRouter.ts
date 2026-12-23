@@ -19,9 +19,20 @@ import {
   getWhatsAppQrState,
   ensureRestoredIfPaired,
   sendWhatsAppQrMessage,
+  sendWhatsAppQrMediaMessages,
   disconnectWhatsAppQrSession,
   type IncomingWhatsAppQrMessage,
 } from './whatsappQrService';
+import {
+  buildPropertyContextForPrompt,
+  collectMediaForProperties,
+  ensureReplyIncludesPropertyDetails,
+  formatFullPropertyDossierText,
+  isPropertyInquiryMessage,
+  matchPropertiesWithFullDetails,
+  selectPropertiesForInquiry,
+  type EnrichedPropertyMatch,
+} from './propertyDetailsHelper';
 import {
   resolveEmailConfigInput,
   verifyUniversalEmailConnection,
@@ -35,21 +46,24 @@ import {
   fetchInboxViaNangoProxy,
   disconnectTenantNangoByProvider,
 } from './nangoRouter';
+import {
+  classifyMessagesBatch,
+  classifySingleMessage,
+  type ClassifyMessageInput,
+} from './messageClassifier';
+import {
+  normalizeQualificationConfig,
+  evaluateQualificationRules,
+  type LeadQualificationConfig,
+} from './leadQualificationRules';
 
-export interface MatchedPropertyResult {
-  id: string;
-  title: string;
-  neighborhood: string;
-  priceFormatted: string;
-  beds: number;
-  baths: number;
-  matchScore: number;
-  reason: string;
-}
+export type MatchedPropertyResult = EnrichedPropertyMatch;
 
 export interface LeadQualificationResult {
   score: number;
   tier: 'Hot' | 'Warm' | 'Cold';
+  tags: string[];
+  matchedRuleReasons: string[];
   summary: string;
   matchedProperties: MatchedPropertyResult[];
   suggestedReply: string;
@@ -137,7 +151,7 @@ function getOrCreateLeadFormToken(tenantId: string, agencyName?: string): string
     vault.configs.lead_form = {
       ...(vault.configs.lead_form || {}),
       token,
-      agencyName: agencyName || 'Atelier Estate',
+      agencyName: agencyName || 'Estate Flow Ai',
       autoQualifyEnabled: true,
       autoReplyWhatsapp: false,
       updatedAt: new Date().toISOString(),
@@ -153,7 +167,7 @@ function getOrCreateLeadFormToken(tenantId: string, agencyName?: string): string
       channelId: 'facebook',
       tenantId,
       agencyName:
-        vault.configs.lead_form?.agencyName || agencyName || 'Atelier Estate',
+        vault.configs.lead_form?.agencyName || agencyName || 'Estate Flow Ai',
       accountHandle: token,
       displayName: `Website Lead Form (${tenantId})`,
       connectedAt: new Date().toISOString(),
@@ -200,7 +214,7 @@ function getOrCreateWhatsAppWebhookTokens(
       assetId: assetKey,
       channelId: 'whatsapp',
       tenantId,
-      agencyName: agencyName || 'Atelier Estate',
+      agencyName: agencyName || 'Estate Flow Ai',
       accountHandle: existingCfg.displayPhoneNumber || 'WhatsApp Business',
       displayName: `WhatsApp Webhook (${tenantId})`,
       connectedAt: new Date().toISOString(),
@@ -221,124 +235,37 @@ function runDeterministicQualificationAndMatch(
     notes?: string;
   },
   properties: any[],
-  agencyName: string
+  agencyName: string,
+  qualificationConfig?: LeadQualificationConfig
 ): LeadQualificationResult {
-  const budgetNum = parsePriceNumber(lead.budget);
-  const timelineLower = String(lead.timeline || '').toLowerCase();
   const interestLower = `${lead.propertyInterest || ''} ${lead.notes || ''}`.toLowerCase();
 
-  let score = 48;
-  if (budgetNum > 0) score += 18;
-  if (lead.phone && normalizePhoneDigits(lead.phone).length >= 7) score += 10;
-  if (lead.email && lead.email.includes('@')) score += 8;
-  if (
-    timelineLower.includes('immediate') ||
-    timelineLower.includes('now') ||
-    timelineLower.includes('15') ||
-    timelineLower.includes('30') ||
-    timelineLower.includes('month')
-  ) {
-    score += 12;
-  } else if (
-    timelineLower.includes('60') ||
-    timelineLower.includes('90') ||
-    timelineLower.includes('quarter')
-  ) {
-    score += 7;
-  }
-  if ((lead.propertyInterest || '').trim().length > 3) score += 4;
-  score = Math.min(99, Math.max(25, score));
+  const resolvedConfig = qualificationConfig || normalizeQualificationConfig(null);
+  const evalRes = evaluateQualificationRules(lead, resolvedConfig);
+  const score = evalRes.score;
+  const tier = evalRes.tier;
 
-  const tier: 'Hot' | 'Warm' | 'Cold' =
-    score >= 80 ? 'Hot' : score >= 60 ? 'Warm' : 'Cold';
-
-  const activeProps = (Array.isArray(properties) ? properties : []).filter(
-    (p) => p && String(p.status || 'Active').toLowerCase() !== 'sold'
+  const scoredProps: MatchedPropertyResult[] = matchPropertiesWithFullDetails(
+    `${lead.propertyInterest || ''} ${lead.notes || ''}`,
+    properties,
+    lead.budget || '',
+    3
   );
 
-  const scoredProps: MatchedPropertyResult[] = activeProps
-    .map((p) => {
-      const propPrice = parsePriceNumber(p.price ?? p.priceFormatted);
-      const titleLower = String(p.title || '').toLowerCase();
-      const hoodLower = String(p.neighborhood || '').toLowerCase();
-      const addrLower = String(p.address || '').toLowerCase();
-      const descLower = String(p.description || '').toLowerCase();
-
-      let matchScore = 55;
-      const reasons: string[] = [];
-
-      if (budgetNum > 0 && propPrice > 0) {
-        const diffRatio = Math.abs(propPrice - budgetNum) / Math.max(budgetNum, 1);
-        if (diffRatio <= 0.15) {
-          matchScore += 30;
-          reasons.push('Within target budget');
-        } else if (diffRatio <= 0.35) {
-          matchScore += 18;
-          reasons.push('Close to budget range');
-        } else if (propPrice <= budgetNum) {
-          matchScore += 12;
-          reasons.push('Under budget');
-        } else {
-          matchScore -= 12;
-        }
-      }
-
-      const keywords = interestLower
-        .split(/[\s,./-]+/)
-        .filter((w) => w.length >= 3);
-      let keywordHits = 0;
-      for (const kw of keywords) {
-        if (
-          titleLower.includes(kw) ||
-          hoodLower.includes(kw) ||
-          addrLower.includes(kw) ||
-          descLower.includes(kw)
-        ) {
-          keywordHits += 1;
-        }
-      }
-      if (keywordHits > 0) {
-        matchScore += Math.min(22, keywordHits * 9);
-        reasons.push(`Matches "${p.neighborhood || p.title}" preference`);
-      }
-
-      if (String(p.status || '').toLowerCase() === 'active') {
-        matchScore += 5;
-      }
-
-      matchScore = Math.min(99, Math.max(30, matchScore));
-      return {
-        id: String(p.id || p.title),
-        title: String(p.title || 'Featured Listing'),
-        neighborhood: String(p.neighborhood || 'Prime Location'),
-        priceFormatted:
-          String(p.priceFormatted || '') ||
-          (propPrice > 0 ? `$${propPrice.toLocaleString()}` : 'Price on request'),
-        beds: Number(p.beds || 0),
-        baths: Number(p.baths || 0),
-        matchScore,
-        reason: reasons.length > 0 ? reasons.join(' · ') : 'Active portfolio match',
-      };
-    })
-    .sort((a, b) => b.matchScore - a.matchScore)
-    .slice(0, 3);
-
   const buyerFirst = (lead.name || 'there').trim().split(/\s+/)[0];
+  const primaryMatches = selectPropertiesForInquiry(interestLower, scoredProps);
   const listingsText =
-    scoredProps.length > 0
-      ? scoredProps
-          .map(
-            (m, i) =>
-              `${i + 1}. ${m.title} (${m.neighborhood}) — ${m.priceFormatted}${
-                m.beds ? `, ${m.beds} bd` : ''
-              }`
-          )
-          .join('\n')
+    primaryMatches.length > 0
+      ? primaryMatches
+          .map((m) => formatFullPropertyDossierText(m, { includeMediaUrls: true }))
+          .join('\n\n')
       : 'We have several exclusive properties that match your criteria.';
 
   const suggestedReply = `Hi ${buyerFirst}, thank you for reaching out to ${agencyName}! Based on your criteria${
     lead.budget ? ` (${lead.budget})` : ''
-  }, here are the top matching properties available now:\n\n${listingsText}\n\nWould you like to schedule a private viewing this week?`;
+  }, here are the full details, photos, and video for the best matching ${
+    primaryMatches.length === 1 ? 'property' : 'properties'
+  }:\n\n${listingsText}\n\nWould you like to schedule a private viewing this week?`;
 
   const summary = `${tier} buyer (${score}/100)${
     lead.budget ? ` · Budget ${lead.budget}` : ''
@@ -351,6 +278,8 @@ function runDeterministicQualificationAndMatch(
   return {
     score,
     tier,
+    tags: evalRes.tags,
+    matchedRuleReasons: evalRes.matchedRuleReasons,
     summary,
     matchedProperties: scoredProps,
     suggestedReply,
@@ -436,10 +365,15 @@ async function qualifyAndMatchWithOptionalAi(
     baseUrl?: string;
   }
 ): Promise<LeadQualificationResult> {
+  const vault = loadTenantVault(tenantId) as any;
+  const qualConfig = normalizeQualificationConfig(
+    vault?.configs?.lead_form?.qualificationConfig
+  );
   const baseResult = runDeterministicQualificationAndMatch(
     lead,
     properties,
-    agencyName
+    agencyName,
+    qualConfig
   );
 
   if (!deps.callLlmJson) return baseResult;
@@ -448,19 +382,38 @@ async function qualifyAndMatchWithOptionalAi(
   if (!aiCreds) return baseResult;
 
   try {
+    const activeRulesSummary = qualConfig.rules
+      .filter((r) => r.enabled)
+      .map(
+        (r) =>
+          `- ${r.label} (${r.points >= 0 ? `+${r.points}` : r.points} pts${
+            r.tag ? `, tag: "${r.tag}"` : ''
+          })`
+      )
+      .join('\n');
+    const availableTagNames = qualConfig.availableTags.map((t) => t.name);
+
     const systemInstruction = `You are a concise real estate lead qualification assistant for ${agencyName}.
+Apply this brokerage's custom scoring thresholds and criteria:
+- Base score: ${qualConfig.baseScore}/100 | Hot >= ${qualConfig.hotThreshold} | Warm >= ${qualConfig.warmThreshold} | Cold < ${qualConfig.warmThreshold}
+${qualConfig.customAiCriteria ? `- Custom Brokerage Criteria: ${qualConfig.customAiCriteria}` : ''}
+${activeRulesSummary ? `- Configured Scoring Rules:\n${activeRulesSummary}` : ''}
+- Deterministic Rule Baseline Already Evaluated: ${baseResult.score}/100 (${baseResult.matchedRuleReasons.join(', ') || 'No rules matched yet'})
+- Allowed Lead Tags: ${availableTagNames.length > 0 ? availableTagNames.join(', ') : 'VIP Budget, Urgent, Cash / Pre-Approved, Investor, Nurture'}
+
 Return ONLY valid JSON:
 {
   "score": 85,
   "tier": "Hot" | "Warm" | "Cold",
+  "tags": ["Tag1", "Tag2"],
   "summary": "1 concise sentence summarizing buyer readiness and best fit",
-  "suggestedReply": "Short, warm, ready-to-send WhatsApp/email reply (max 5 lines) mentioning the top matching properties and asking to book a viewing."
+  "suggestedReply": "Warm, complete WhatsApp/email reply including ALL details of the matching property/properties (title, address, neighborhood, price, beds, baths, sqft, status, highlightTag, showingSlots), all available photo URLs and video URL, and offering to book a private viewing."
 }`;
 
     const userPrompt = `Lead Details:
 ${JSON.stringify(lead)}
 
-Top Matched Properties From Inventory:
+Top Matched Properties From Inventory (with full specs, photos, and video):
 ${JSON.stringify(baseResult.matchedProperties)}`;
 
     const { data, usedProvider, usedModel } = await deps.callLlmJson({
@@ -474,24 +427,49 @@ ${JSON.stringify(baseResult.matchedProperties)}`;
 
     const aiScore =
       typeof data?.score === 'number' && data.score >= 1 && data.score <= 100
-        ? Math.round(data.score)
+        ? Math.min(99, Math.max(15, Math.round(data.score)))
         : baseResult.score;
-    const aiTier =
-      data?.tier === 'Hot' || data?.tier === 'Warm' || data?.tier === 'Cold'
-        ? data.tier
-        : aiScore >= 80
+    const aiTier: 'Hot' | 'Warm' | 'Cold' =
+      aiScore >= qualConfig.hotThreshold
         ? 'Hot'
-        : aiScore >= 60
+        : aiScore >= qualConfig.warmThreshold
         ? 'Warm'
         : 'Cold';
+
+    const allowedTagLookup = new Map(
+      availableTagNames.map((n) => [n.toLowerCase(), n])
+    );
+    const mergedTags = new Set<string>(baseResult.tags);
+    if (Array.isArray(data?.tags)) {
+      for (const rawTag of data.tags.slice(0, 6)) {
+        const clean = sanitizeText(rawTag, 40);
+        if (!clean) continue;
+        const canonical = allowedTagLookup.get(clean.toLowerCase());
+        if (canonical) {
+          mergedTags.add(canonical);
+        } else if (clean.length <= 28) {
+          mergedTags.add(clean);
+        }
+      }
+    }
+
+    const rawAiReply = sanitizeText(data?.suggestedReply, 2600);
+    const enrichedReply = rawAiReply
+      ? ensureReplyIncludesPropertyDetails(
+          rawAiReply,
+          baseResult.matchedProperties,
+          `${lead.propertyInterest || ''} ${lead.notes || ''}`,
+          { includeMediaUrls: true }
+        )
+      : baseResult.suggestedReply;
 
     return {
       ...baseResult,
       score: aiScore,
       tier: aiTier,
+      tags: Array.from(mergedTags).slice(0, 8),
       summary: sanitizeText(data?.summary, 240) || baseResult.summary,
-      suggestedReply:
-        sanitizeText(data?.suggestedReply, 1000) || baseResult.suggestedReply,
+      suggestedReply: enrichedReply,
       usedAiModel: `${usedProvider} · ${usedModel}`,
     };
   } catch {
@@ -511,16 +489,36 @@ function buildSmartFallbackWhatsAppReply(params: {
   latestMessage: string;
   history: ConversationTurn[];
   matchedProperties: MatchedPropertyResult[];
+  allProperties: any[];
 }): string {
   const first = (params.senderName || 'there').trim().split(/\s+/)[0];
   const lower = params.latestMessage.toLowerCase();
   const prevAgentTurns = params.history.filter((t) => t.role === 'agent').length;
-  const top = params.matchedProperties[0];
+  const targets = selectPropertiesForInquiry(
+    params.latestMessage,
+    params.matchedProperties
+  );
+  const top = targets[0];
+  const askingProperty = isPropertyInquiryMessage(
+    params.latestMessage,
+    params.allProperties
+  );
+
+  if (askingProperty && targets.length > 0) {
+    const dossiers = targets
+      .map((prop) =>
+        formatFullPropertyDossierText(prop, { includeMediaUrls: false })
+      )
+      .join('\n\n');
+    return `Hi ${first}! Here are all the details for ${
+      targets.length === 1 ? targets[0].title : 'our matching properties'
+    }:\n\n${dossiers}\n\nSending the property photos and walkthrough video right below — would you like to book a viewing slot?`;
+  }
 
   if (/^(hi|hello|hey|hii+|namaste|good\s*(morning|afternoon|evening))\b/.test(lower)) {
     return prevAgentTurns === 0
       ? `Hi ${first}! Welcome to ${params.agencyName}. What kind of property are you looking for—and do you have a preferred area or budget in mind?`
-      : `Hey ${first}! How can I help you next? Feel free to share your preferred location, budget, or a time that works for a viewing.`;
+      : `Hey ${first}! How can I help you next? Feel free to ask about any property and I will send full details, photos, and the walkthrough video.`;
   }
 
   if (/(visit|viewing|tour|schedule|book|tomorrow|today|weekend|saturday|sunday|call)/.test(lower)) {
@@ -529,22 +527,20 @@ function buildSmartFallbackWhatsAppReply(params: {
       : `I'd be happy to set up a viewing or quick call, ${first}. What day and time works best for you?`;
   }
 
-  if (/(price|cost|budget|how much|cr|crore|lakh|lac|\$|million|bhk|bed|villa|flat|apartment|penthouse)/.test(lower)) {
-    if (params.matchedProperties.length > 0) {
-      const list = params.matchedProperties
-        .slice(0, 2)
-        .map((p, i) => `${i + 1}. ${p.title} (${p.neighborhood}) — ${p.priceFormatted}`)
-        .join('\n');
-      return `Got it, ${first}! Here are the closest matches we have right now:\n\n${list}\n\nWould you like details or a viewing for either of these?`;
-    }
-    return `Thanks for sharing those details, ${first}. Could you also share your preferred neighborhood and move-in timeline so I can shortlist the best options for you?`;
-  }
-
   if (/(thanks|thank you|ok|okay|sure|great|perfect|sounds good)/.test(lower)) {
-    return `You're welcome, ${first}! Just reply here anytime if you'd like photos, floor plans, or to lock in a viewing time.`;
+    return `You're welcome, ${first}! Just reply here anytime if you'd like details, photos, or video of another listing, or to lock in a viewing time.`;
   }
 
-  return `Got your message, ${first} — let me check on "${params.latestMessage.slice(0, 60)}" for you. In the meantime, feel free to share your target budget or preferred area so I can tailor the best listings.`;
+  if (targets.length > 0 && prevAgentTurns === 0) {
+    const dossiers = targets
+      .map((prop) =>
+        formatFullPropertyDossierText(prop, { includeMediaUrls: false })
+      )
+      .join('\n\n');
+    return `Got your message, ${first}! Here is a property that may interest you:\n\n${dossiers}\n\nSharing the photos and video below as well — let me know your preferred budget or neighborhood to tailor further!`;
+  }
+
+  return `Got your message, ${first} — let me check on "${params.latestMessage.slice(0, 60)}" for you. Feel free to share a property name, neighborhood, or budget and I will send full details with photos and video right away.`;
 }
 
 async function generateWhatsAppConversationReply(params: {
@@ -560,11 +556,17 @@ async function generateWhatsAppConversationReply(params: {
 }): Promise<{
   replyText: string;
   score: number;
+  tags: string[];
+  matchedRuleReasons: string[];
   summary: string;
   extractedBudget?: string;
   extractedInterest?: string;
   extractedTimeline?: string;
   matchedProperties: MatchedPropertyResult[];
+  mediaToSend: {
+    images: Array<{ url: string; caption: string; propertyTitle: string }>;
+    videos: Array<{ url: string; caption: string; propertyTitle: string }>;
+  };
   usedAiModel?: string;
 }> {
   const combinedBuyerContext = [
@@ -572,31 +574,58 @@ async function generateWhatsAppConversationReply(params: {
     params.latestMessage,
   ].join(' | ');
 
+  const vault = loadTenantVault(params.tenantId) as any;
+  const qualConfig = normalizeQualificationConfig(
+    vault?.configs?.lead_form?.qualificationConfig
+  );
+
   const baseMatch = runDeterministicQualificationAndMatch(
     {
       name: params.senderName,
       phone: params.fromPhone,
-      propertyInterest: combinedBuyerContext,
+      propertyInterest: params.latestMessage || combinedBuyerContext,
       notes: combinedBuyerContext,
     },
     params.properties,
-    params.agencyName
+    params.agencyName,
+    qualConfig
   );
+
+  const inquiryMatches = matchPropertiesWithFullDetails(
+    params.latestMessage || combinedBuyerContext,
+    params.properties,
+    '',
+    3
+  );
+  const effectiveMatches =
+    inquiryMatches.length > 0 ? inquiryMatches : baseMatch.matchedProperties;
+  const isAskingProperty = isPropertyInquiryMessage(
+    params.latestMessage,
+    params.properties
+  );
+  const mediaTargets = isAskingProperty
+    ? selectPropertiesForInquiry(params.latestMessage, effectiveMatches)
+    : [];
+  const mediaToSend = collectMediaForProperties(mediaTargets);
 
   const fallbackReply = buildSmartFallbackWhatsAppReply({
     senderName: params.senderName,
     agencyName: params.agencyName,
     latestMessage: params.latestMessage,
     history: params.history,
-    matchedProperties: baseMatch.matchedProperties,
+    matchedProperties: effectiveMatches,
+    allProperties: params.properties,
   });
 
   if (!params.deps.callLlmJson) {
     return {
       replyText: fallbackReply,
       score: baseMatch.score,
+      tags: baseMatch.tags,
+      matchedRuleReasons: baseMatch.matchedRuleReasons,
       summary: baseMatch.summary,
-      matchedProperties: baseMatch.matchedProperties,
+      matchedProperties: effectiveMatches,
+      mediaToSend,
     };
   }
 
@@ -605,39 +634,35 @@ async function generateWhatsAppConversationReply(params: {
     return {
       replyText: fallbackReply,
       score: baseMatch.score,
+      tags: baseMatch.tags,
+      matchedRuleReasons: baseMatch.matchedRuleReasons,
       summary: baseMatch.summary,
-      matchedProperties: baseMatch.matchedProperties,
+      matchedProperties: effectiveMatches,
+      mediaToSend,
     };
   }
 
   try {
-    const activeListings = (Array.isArray(params.properties) ? params.properties : [])
-      .filter((p) => p && String(p.status || 'Active').toLowerCase() !== 'sold')
-      .slice(0, 12)
-      .map((p) => ({
-        title: p.title,
-        neighborhood: p.neighborhood,
-        price: p.priceFormatted || p.price,
-        beds: p.beds,
-        baths: p.baths,
-        sqft: p.sqft,
-        status: p.status,
-      }));
+    const activeListings = buildPropertyContextForPrompt(params.properties, 12);
 
     const customRules = sanitizeText(params.assistantPrompt, 600);
+    const availableTagNames = qualConfig.availableTags.map((t) => t.name);
     const systemInstruction = `You are a real human-sounding real estate advisor chatting live on WhatsApp for ${params.agencyName}.
 Rules:
 1. Read the full conversation history and respond DIRECTLY to the buyer's latest message.
 2. NEVER repeat a greeting or message you already sent earlier in the conversation.
-3. Keep WhatsApp messages short, natural, and conversational (1 to 4 sentences). Avoid robotic templates.
-4. Match the buyer's language and tone (for example, if they message in Hindi/Hinglish, reply naturally in the same style).
-5. Only mention properties from the Active Listings below when relevant to what the buyer asked; do NOT invent listings or prices that aren't provided.
-6. If the buyer hasn't mentioned budget, preferred area, or bedrooms yet, ask ONE natural follow-up question.
+3. Match the buyer's language and tone (for example, if they message in Hindi/Hinglish, reply naturally in the same style).
+4. WHENEVER the buyer asks about ANY property (or details, price, location, specs, photos, video, or options), share ALL available details of that property from Active Agency Listings (Title, Highlight Tag, Status, Full Address, Neighborhood, Price, Beds, Baths, Sq Ft, Available Tour Slots) clearly, and tell them you are sending the property photos and walkthrough video right below.
+5. Only use facts from the Active Agency Listings below; do NOT invent listings or prices that aren't provided.
+6. If the buyer hasn't mentioned budget, preferred area, or bedrooms yet (and isn't just asking for a specific listing), ask ONE natural follow-up question.
+${qualConfig.customAiCriteria ? `\nLead Qualification Criteria:\n${qualConfig.customAiCriteria}\n` : ''}
+${availableTagNames.length > 0 ? `Allowed Tags: ${availableTagNames.join(', ')}\n` : ''}
 ${customRules ? `\nAgency Custom Instructions:\n${customRules}\n` : ''}
 Return ONLY valid JSON:
 {
-  "reply": "Your natural WhatsApp reply text",
+  "reply": "Your WhatsApp reply text including full property details when the buyer asks about a property",
   "score": 75,
+  "tags": ["Tag1"],
   "summary": "1 short sentence updating the CRM note on what this buyer wants",
   "extractedBudget": "budget if mentioned in conversation, else empty string",
   "extractedInterest": "property type/area/listing if mentioned, else empty string",
@@ -650,7 +675,7 @@ Return ONLY valid JSON:
       .join('\n');
 
     const userPrompt = `Buyer Name: ${params.senderName}
-Active Agency Listings:
+Active Agency Listings (complete inventory details):
 ${activeListings.length > 0 ? JSON.stringify(activeListings) : 'No specific listings synced yet — ask about their requirements and offer to send curated options.'}
 
 Conversation History So Far:
@@ -668,28 +693,69 @@ ${params.latestMessage}`;
       userPrompt,
     });
 
-    const aiReply = sanitizeText(data?.reply, 1200);
+    const rawAiReply = sanitizeText(data?.reply, 2800);
+    const aiReply = rawAiReply
+      ? isAskingProperty && effectiveMatches.length > 0
+        ? ensureReplyIncludesPropertyDetails(
+            rawAiReply,
+            effectiveMatches,
+            params.latestMessage,
+            { includeMediaUrls: false }
+          )
+        : rawAiReply
+      : fallbackReply;
+
+    const extractedBudget = sanitizeText(data?.extractedBudget, 60) || undefined;
+    const extractedInterest = sanitizeText(data?.extractedInterest, 140) || undefined;
+    const extractedTimeline = sanitizeText(data?.extractedTimeline, 60) || undefined;
+
+    const refinedEval = evaluateQualificationRules(
+      {
+        name: params.senderName,
+        phone: params.fromPhone,
+        budget: extractedBudget,
+        timeline: extractedTimeline,
+        propertyInterest: extractedInterest || combinedBuyerContext,
+        notes: combinedBuyerContext,
+      },
+      qualConfig
+    );
+
     const aiScore =
       typeof data?.score === 'number' && data.score >= 1 && data.score <= 100
         ? Math.round(data.score)
-        : baseMatch.score;
+        : refinedEval.score;
+
+    const tagSet = new Set<string>(refinedEval.tags);
+    if (Array.isArray(data?.tags)) {
+      for (const rawTag of data.tags.slice(0, 6)) {
+        const clean = sanitizeText(rawTag, 32);
+        if (clean) tagSet.add(clean);
+      }
+    }
 
     return {
       replyText: aiReply || fallbackReply,
-      score: aiScore,
+      score: Math.max(aiScore, refinedEval.score),
+      tags: Array.from(tagSet).slice(0, 8),
+      matchedRuleReasons: refinedEval.matchedRuleReasons,
       summary: sanitizeText(data?.summary, 240) || baseMatch.summary,
-      extractedBudget: sanitizeText(data?.extractedBudget, 60) || undefined,
-      extractedInterest: sanitizeText(data?.extractedInterest, 140) || undefined,
-      extractedTimeline: sanitizeText(data?.extractedTimeline, 60) || undefined,
-      matchedProperties: baseMatch.matchedProperties,
+      extractedBudget,
+      extractedInterest,
+      extractedTimeline,
+      matchedProperties: effectiveMatches,
+      mediaToSend,
       usedAiModel: `${usedProvider} · ${usedModel}`,
     };
   } catch {
     return {
       replyText: fallbackReply,
       score: baseMatch.score,
+      tags: baseMatch.tags,
+      matchedRuleReasons: baseMatch.matchedRuleReasons,
       summary: baseMatch.summary,
-      matchedProperties: baseMatch.matchedProperties,
+      matchedProperties: effectiveMatches,
+      mediaToSend,
     };
   }
 }
@@ -697,12 +763,42 @@ ${params.latestMessage}`;
 async function sendWhatsAppCloudMessage(
   tenantId: string,
   toPhoneRaw: string,
-  textBody: string
-): Promise<{ ok: boolean; messageId?: string; error?: string; to: string }> {
+  textBody: string,
+  media?: {
+    images?: Array<{ url: string; caption?: string }>;
+    videos?: Array<{ url: string; caption?: string }>;
+  }
+): Promise<{
+  ok: boolean;
+  messageId?: string;
+  error?: string;
+  to: string;
+  imagesSent?: number;
+  videosSent?: number;
+}> {
   // Primary path: live QR-connected WhatsApp session
   const qrState = getWhatsAppQrState(tenantId);
   if (qrState.connected) {
-    return sendWhatsAppQrMessage(tenantId, toPhoneRaw, textBody);
+    const textRes = await sendWhatsAppQrMessage(tenantId, toPhoneRaw, textBody);
+    if (
+      textRes.ok &&
+      media &&
+      ((media.images && media.images.length > 0) ||
+        (media.videos && media.videos.length > 0))
+    ) {
+      const mediaRes = await sendWhatsAppQrMediaMessages({
+        tenantId,
+        toPhoneRaw,
+        images: media.images,
+        videos: media.videos,
+      });
+      return {
+        ...textRes,
+        imagesSent: mediaRes.imagesSent,
+        videosSent: mediaRes.videosSent,
+      };
+    }
+    return textRes;
   }
 
   const toDigits = normalizePhoneDigits(toPhoneRaw);
@@ -745,8 +841,8 @@ async function sendWhatsAppCloudMessage(
           to: toDigits,
           type: 'text',
           text: {
-            preview_url: false,
-            body: sanitizeText(textBody, 1500),
+            preview_url: true,
+            body: sanitizeText(textBody, 3500),
           },
         }),
       }
@@ -759,7 +855,56 @@ async function sendWhatsAppCloudMessage(
       return { ok: false, to: toDigits, error: metaErr };
     }
     const messageId = data?.messages?.[0]?.id || `wamid_${Date.now()}`;
-    return { ok: true, messageId, to: toDigits };
+
+    let imagesSent = 0;
+    let videosSent = 0;
+    const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`;
+
+    for (const img of (media?.images || []).slice(0, 4)) {
+      if (!img?.url) continue;
+      const mResp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: toDigits,
+          type: 'image',
+          image: {
+            link: img.url,
+            ...(img.caption ? { caption: img.caption.slice(0, 900) } : {}),
+          },
+        }),
+      }).catch(() => null);
+      if (mResp?.ok) imagesSent += 1;
+    }
+
+    for (const vid of (media?.videos || []).slice(0, 2)) {
+      if (!vid?.url) continue;
+      const vResp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: toDigits,
+          type: 'video',
+          video: {
+            link: vid.url,
+            ...(vid.caption ? { caption: vid.caption.slice(0, 900) } : {}),
+          },
+        }),
+      }).catch(() => null);
+      if (vResp?.ok) videosSent += 1;
+    }
+
+    return { ok: true, messageId, to: toDigits, imagesSent, videosSent };
   } catch (err: any) {
     return {
       ok: false,
@@ -785,7 +930,7 @@ export async function handleIncomingQrMessageForTenant(
   const properties = Array.isArray(ws.properties) ? ws.properties : [];
   const humanAgents = Array.isArray(ws.humanAgents) ? ws.humanAgents : [];
   const agencyName =
-    vault.configs?.lead_form?.agencyName || 'Atelier Estate';
+    vault.configs?.lead_form?.agencyName || 'Estate Flow Ai';
   const waCfg = vault.configs?.whatsapp_clean || {};
   const conversations: Record<string, ConversationTurn[]> =
     waCfg.conversations && typeof waCfg.conversations === 'object'
@@ -794,6 +939,58 @@ export async function handleIncomingQrMessageForTenant(
   const priorHistory: ConversationTurn[] = Array.isArray(conversations[phoneKey])
     ? conversations[phoneKey]
     : [];
+
+  const existingLeads = Array.isArray(ws.leads) ? [...ws.leads] : [];
+  const existingIdx = existingLeads.findIndex(
+    (l: any) => l && normalizePhoneDigits(l.phone || '') === phoneKey && phoneKey.length >= 7
+  );
+  const isExistingLeadThread = existingIdx >= 0 || priorHistory.length > 0;
+
+  const classification = await classifySingleMessage({
+    tenantId,
+    item: {
+      id: msg.messageId,
+      channel: 'whatsapp',
+      senderName,
+      senderAddress: fromPhone,
+      body: textBody,
+      isExistingLeadThread,
+    },
+    deps,
+    timeoutMs: 4500,
+  });
+
+  const nowIso = new Date().toISOString();
+  const prevMsgs = Array.isArray(waCfg.recentMessages) ? waCfg.recentMessages : [];
+
+  if (classification.category !== 'LEAD') {
+    // Normal daily message or promotional message: log with classification, do NOT pollute CRM or auto-reply with sales pitch
+    const updatedMsgsNonLead = [
+      {
+        id: msg.messageId || `wa_in_${Date.now()}`,
+        direction: 'inbound',
+        phone: fromPhone,
+        name: senderName,
+        body: textBody,
+        classification: {
+          category: classification.category,
+          confidence: classification.confidence,
+          reason: classification.reason,
+        },
+        timestamp: nowIso,
+      },
+      ...prevMsgs,
+    ].slice(0, 20);
+
+    vault.configs = vault.configs || {};
+    vault.configs.whatsapp_clean = {
+      ...waCfg,
+      recentMessages: updatedMsgsNonLead,
+      updatedAt: nowIso,
+    };
+    saveTenantVault(tenantId, vault);
+    return;
+  }
 
   const aiConvo = await generateWhatsAppConversationReply({
     tenantId,
@@ -808,13 +1005,11 @@ export async function handleIncomingQrMessageForTenant(
   });
 
   // Upsert CRM lead by phone number so multi-turn WhatsApp chats update the same lead cleanly
-  const existingLeads = Array.isArray(ws.leads) ? [...ws.leads] : [];
-  const existingIdx = existingLeads.findIndex(
-    (l: any) => l && normalizePhoneDigits(l.phone || '') === phoneKey && phoneKey.length >= 7
-  );
-
   if (existingIdx >= 0) {
     const prev = existingLeads[existingIdx];
+    const mergedTags = Array.from(
+      new Set([...(Array.isArray(prev.tags) ? prev.tags : []), ...(aiConvo.tags || [])])
+    ).slice(0, 8);
     existingLeads[existingIdx] = {
       ...prev,
       name: prev.name && !prev.name.startsWith('WhatsApp ') ? prev.name : senderName,
@@ -825,6 +1020,8 @@ export async function handleIncomingQrMessageForTenant(
         aiConvo.matchedProperties[0]?.title ||
         prev.propertyInterest,
       qualificationScore: Math.max(Number(prev.qualificationScore || 0), aiConvo.score),
+      tags: mergedTags,
+      matchedRuleReasons: aiConvo.matchedRuleReasons,
       lastContacted: 'Messaged on WhatsApp just now',
       notes: `${aiConvo.summary} (Latest: "${textBody.slice(0, 120)}")`,
       matchedProperties: aiConvo.matchedProperties,
@@ -846,6 +1043,8 @@ export async function handleIncomingQrMessageForTenant(
         aiConvo.matchedProperties[0]?.title ||
         textBody.slice(0, 80),
       qualificationScore: aiConvo.score,
+      tags: aiConvo.tags,
+      matchedRuleReasons: aiConvo.matchedRuleReasons,
       status: 'AI Qualified',
       assignedEmployeeId: 'marcus',
       assignedHumanAgentId: humanAgents[0]?.id || undefined,
@@ -859,13 +1058,11 @@ export async function handleIncomingQrMessageForTenant(
     appendLeadToTenantWorkspace(tenantId, newLead);
   }
 
-  const nowIso = new Date().toISOString();
   const updatedHistory: ConversationTurn[] = [
     ...priorHistory,
     { role: 'buyer' as const, text: textBody, timestamp: nowIso },
   ].slice(-12);
 
-  const prevMsgs = Array.isArray(waCfg.recentMessages) ? waCfg.recentMessages : [];
   const updatedMsgs = [
     {
       id: msg.messageId || `wa_in_${Date.now()}`,
@@ -873,6 +1070,11 @@ export async function handleIncomingQrMessageForTenant(
       phone: fromPhone,
       name: senderName,
       body: textBody,
+      classification: {
+        category: classification.category,
+        confidence: classification.confidence,
+        reason: classification.reason,
+      },
       timestamp: nowIso,
     },
     ...prevMsgs,
@@ -900,7 +1102,7 @@ export async function handleIncomingQrMessageForTenant(
         channel: 'WhatsApp',
         type: 'received_lead',
         sender: senderName,
-        summary: `Received WhatsApp message: "${textBody.slice(0, 100)}"`,
+        summary: `Received WhatsApp lead: "${textBody.slice(0, 100)}"`,
         timestamp: nowIso,
       },
       ...prevAutoEvents,
@@ -915,6 +1117,27 @@ export async function handleIncomingQrMessageForTenant(
       aiConvo.replyText,
       msg.replyJid
     );
+    let mediaSummary = '';
+    if (
+      replyRes.ok &&
+      aiConvo.mediaToSend &&
+      (aiConvo.mediaToSend.images.length > 0 ||
+        aiConvo.mediaToSend.videos.length > 0)
+    ) {
+      const mediaRes = await sendWhatsAppQrMediaMessages({
+        tenantId,
+        toPhoneRaw: fromPhone,
+        overrideJid: msg.replyJid,
+        images: aiConvo.mediaToSend.images,
+        videos: aiConvo.mediaToSend.videos,
+      });
+      const parts: string[] = [];
+      if (mediaRes.imagesSent > 0) parts.push(`${mediaRes.imagesSent} photo(s)`);
+      if (mediaRes.videosSent > 0) parts.push(`${mediaRes.videosSent} video(s)`);
+      if (parts.length > 0) {
+        mediaSummary = ` + sent ${parts.join(' & ')}`;
+      }
+    }
     if (replyRes.ok) {
       const latestVault = loadTenantVault(tenantId) as any;
       const latestWaCfg = latestVault.configs?.whatsapp_clean || {};
@@ -940,7 +1163,7 @@ export async function handleIncomingQrMessageForTenant(
             direction: 'outbound',
             phone: replyRes.to,
             name: senderName,
-            body: aiConvo.replyText,
+            body: `${aiConvo.replyText}${mediaSummary}`,
             timestamp: replyIso,
           },
           ...latestMsgs,
@@ -963,7 +1186,7 @@ export async function handleIncomingQrMessageForTenant(
             channel: 'WhatsApp',
             type: 'auto_replied',
             sender: senderName,
-            summary: `Auto-replied on WhatsApp: "${aiConvo.replyText.slice(0, 100)}"`,
+            summary: `Auto-replied on WhatsApp${mediaSummary}: "${aiConvo.replyText.slice(0, 90)}"`,
             timestamp: replyIso,
           },
           ...latestAutoEvents,
@@ -1011,6 +1234,9 @@ export function registerLeadIntakeAndWhatsAppRoutes(
     const recentCaptures = allLeads
       .filter((l: any) => l && (l.source === 'Website Lead Form' || l.matchedProperties))
       .slice(0, 10);
+    const qualificationConfig = normalizeQualificationConfig(
+      cfg.qualificationConfig
+    );
 
     res.json({
       ok: true,
@@ -1018,9 +1244,10 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       leadFormToken: token,
       formPath: `/lead-form/${token}`,
       webhookPath: `/api/public/lead-form/${token}`,
-      agencyName: cfg.agencyName || tenant.agencyName || 'Atelier Estate',
+      agencyName: cfg.agencyName || tenant.agencyName || 'Estate Flow Ai',
       autoQualifyEnabled: cfg.autoQualifyEnabled !== false,
       autoReplyWhatsapp: Boolean(cfg.autoReplyWhatsapp),
+      qualificationConfig,
       recentCaptures,
     });
   });
@@ -1028,10 +1255,22 @@ export function registerLeadIntakeAndWhatsAppRoutes(
   app.post('/api/crm/lead-form/settings', (req: Request, res: Response) => {
     const tenant = resolveRequestTenant(req);
     const token = getOrCreateLeadFormToken(tenant.tenantId, tenant.agencyName);
-    const { agencyName, autoQualifyEnabled, autoReplyWhatsapp } = req.body || {};
+    const {
+      agencyName,
+      autoQualifyEnabled,
+      autoReplyWhatsapp,
+      qualificationConfig: rawQualConfig,
+    } = req.body || {};
 
     const vault = loadTenantVault(tenant.tenantId) as any;
     vault.configs = vault.configs || {};
+    const nextQualificationConfig =
+      rawQualConfig !== undefined
+        ? normalizeQualificationConfig(rawQualConfig)
+        : normalizeQualificationConfig(
+            vault.configs.lead_form?.qualificationConfig
+          );
+
     vault.configs.lead_form = {
       ...(vault.configs.lead_form || {}),
       token,
@@ -1039,7 +1278,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
         sanitizeText(agencyName, 100) ||
         vault.configs.lead_form?.agencyName ||
         tenant.agencyName ||
-        'Atelier Estate',
+        'Estate Flow Ai',
       autoQualifyEnabled:
         typeof autoQualifyEnabled === 'boolean'
           ? autoQualifyEnabled
@@ -1048,6 +1287,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
         typeof autoReplyWhatsapp === 'boolean'
           ? autoReplyWhatsapp
           : Boolean(vault.configs.lead_form?.autoReplyWhatsapp),
+      qualificationConfig: nextQualificationConfig,
       updatedAt: new Date().toISOString(),
     };
     saveTenantVault(tenant.tenantId, vault);
@@ -1058,6 +1298,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       agencyName: vault.configs.lead_form.agencyName,
       autoQualifyEnabled: vault.configs.lead_form.autoQualifyEnabled,
       autoReplyWhatsapp: vault.configs.lead_form.autoReplyWhatsapp,
+      qualificationConfig: nextQualificationConfig,
     });
   });
 
@@ -1090,7 +1331,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       agencyName:
         vault.configs?.lead_form?.agencyName ||
         route.agencyName ||
-        'Atelier Estate',
+        'Estate Flow Ai',
       properties,
     });
   });
@@ -1139,7 +1380,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
     const agencyName =
       vault.configs?.lead_form?.agencyName ||
       route.agencyName ||
-      'Atelier Estate';
+      'Estate Flow Ai';
     const properties = Array.isArray(ws.properties) ? ws.properties : [];
     const humanAgents = Array.isArray(ws.humanAgents) ? ws.humanAgents : [];
 
@@ -1159,6 +1400,9 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       deps
     );
 
+    const qualCfg = normalizeQualificationConfig(
+      vault.configs?.lead_form?.qualificationConfig
+    );
     const newLead = {
       id: `lead_form_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
       name,
@@ -1172,7 +1416,12 @@ export function registerLeadIntakeAndWhatsAppRoutes(
         qualification.matchedProperties[0]?.title ||
         'General Inquiry',
       qualificationScore: qualification.score,
-      status: qualification.score >= 60 ? 'AI Qualified' : 'Unqualified',
+      tags: qualification.tags,
+      matchedRuleReasons: qualification.matchedRuleReasons,
+      status:
+        qualification.score >= qualCfg.warmThreshold
+          ? 'AI Qualified'
+          : 'Unqualified',
       assignedEmployeeId: 'marcus',
       assignedHumanAgentId: humanAgents[0]?.id || undefined,
       lastContacted: `Captured from ${source} just now`,
@@ -1199,15 +1448,26 @@ export function registerLeadIntakeAndWhatsAppRoutes(
 
     let whatsappAutoReplyStatus: { sent: boolean; detail: string } | null = null;
     if (vault.configs?.lead_form?.autoReplyWhatsapp && phone) {
+      const formMedia = collectMediaForProperties(
+        selectPropertiesForInquiry(
+          `${propertyInterest} ${message}`,
+          qualification.matchedProperties
+        )
+      );
       const sendRes = await sendWhatsAppCloudMessage(
         tenantId,
         phone,
-        qualification.suggestedReply
+        qualification.suggestedReply,
+        formMedia
       );
       whatsappAutoReplyStatus = {
         sent: sendRes.ok,
         detail: sendRes.ok
-          ? `Sent matched properties to ${sendRes.to} on WhatsApp`
+          ? `Sent matched properties${
+              sendRes.imagesSent || sendRes.videosSent
+                ? ` (${sendRes.imagesSent || 0} photos, ${sendRes.videosSent || 0} video)`
+                : ''
+            } to ${sendRes.to} on WhatsApp`
           : sendRes.error || 'WhatsApp auto-reply skipped',
       };
     }
@@ -1241,7 +1501,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
     const agencyName =
       vault.configs?.lead_form?.agencyName ||
       tenant.agencyName ||
-      'Atelier Estate';
+      'Estate Flow Ai';
 
     const qualification = await qualifyAndMatchWithOptionalAi(
       tenant.tenantId,
@@ -1418,7 +1678,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
     const ws = loadTenantWorkspace(tenant.tenantId) || {};
     const waCfg = vault.configs?.whatsapp_clean || {};
     const agencyName =
-      vault.configs?.lead_form?.agencyName || tenant.agencyName || 'Atelier Estate';
+      vault.configs?.lead_form?.agencyName || tenant.agencyName || 'Estate Flow Ai';
     const inventory =
       Array.isArray(properties) && properties.length > 0
         ? properties
@@ -1476,8 +1736,8 @@ export function registerLeadIntakeAndWhatsAppRoutes(
 
   app.post('/api/whatsapp/send', async (req: Request, res: Response) => {
     const tenant = resolveRequestTenant(req);
-    const { to, message, leadName } = req.body || {};
-    const cleanMsg = sanitizeText(message, 1500);
+    const { to, message, leadName, matchedProperties } = req.body || {};
+    const cleanMsg = sanitizeText(message, 3500);
     if (!to || !cleanMsg) {
       return res.status(400).json({
         ok: false,
@@ -1485,10 +1745,17 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       });
     }
 
+    const media = Array.isArray(matchedProperties) && matchedProperties.length > 0
+      ? collectMediaForProperties(
+          matchPropertiesWithFullDetails(cleanMsg, matchedProperties, '', 2)
+        )
+      : undefined;
+
     const result = await sendWhatsAppCloudMessage(
       tenant.tenantId,
       String(to),
-      cleanMsg
+      cleanMsg,
+      media
     );
 
     if (!result.ok) {
@@ -1584,7 +1851,60 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           const agencyName =
             vault.configs?.lead_form?.agencyName ||
             route.agencyName ||
-            'Atelier Estate';
+            'Estate Flow Ai';
+
+          const existingLeadsList = Array.isArray(ws.leads) ? ws.leads : [];
+          const fromDigits = normalizePhoneDigits(fromPhone);
+          const isExistingLeadThread =
+            fromDigits.length >= 7 &&
+            existingLeadsList.some(
+              (l: any) => l && normalizePhoneDigits(l.phone || '') === fromDigits
+            );
+
+          const classification = await classifySingleMessage({
+            tenantId,
+            item: {
+              id: msg?.id,
+              channel: 'whatsapp',
+              senderName,
+              senderAddress: fromPhone,
+              body: textBody,
+              isExistingLeadThread,
+            },
+            deps,
+            timeoutMs: 4500,
+          });
+
+          const prevMsgs = Array.isArray(
+            vault.configs?.whatsapp_clean?.recentMessages
+          )
+            ? vault.configs.whatsapp_clean.recentMessages
+            : [];
+
+          if (classification.category !== 'LEAD') {
+            vault.configs.whatsapp_clean = {
+              ...(vault.configs.whatsapp_clean || {}),
+              recentMessages: [
+                {
+                  id: msg?.id || `wa_in_${Date.now()}`,
+                  direction: 'inbound',
+                  phone: `+${fromPhone}`,
+                  name: senderName,
+                  body: textBody,
+                  classification: {
+                    category: classification.category,
+                    confidence: classification.confidence,
+                    reason: classification.reason,
+                  },
+                  timestamp: new Date().toISOString(),
+                },
+                ...prevMsgs,
+              ].slice(0, 20),
+              updatedAt: new Date().toISOString(),
+            };
+            saveTenantVault(tenantId, vault);
+            continue;
+          }
 
           const qualification = await qualifyAndMatchWithOptionalAi(
             tenantId,
@@ -1611,6 +1931,8 @@ export function registerLeadIntakeAndWhatsAppRoutes(
               qualification.matchedProperties[0]?.title ||
               textBody.slice(0, 80),
             qualificationScore: qualification.score,
+            tags: qualification.tags,
+            matchedRuleReasons: qualification.matchedRuleReasons,
             status: 'AI Qualified',
             assignedEmployeeId: 'marcus',
             assignedHumanAgentId: humanAgents[0]?.id || undefined,
@@ -1623,11 +1945,6 @@ export function registerLeadIntakeAndWhatsAppRoutes(
 
           appendLeadToTenantWorkspace(tenantId, newLead);
 
-          const prevMsgs = Array.isArray(
-            vault.configs?.whatsapp_clean?.recentMessages
-          )
-            ? vault.configs.whatsapp_clean.recentMessages
-            : [];
           vault.configs.whatsapp_clean = {
             ...(vault.configs.whatsapp_clean || {}),
             recentMessages: [
@@ -1637,6 +1954,11 @@ export function registerLeadIntakeAndWhatsAppRoutes(
                 phone: `+${fromPhone}`,
                 name: senderName,
                 body: textBody,
+                classification: {
+                  category: classification.category,
+                  confidence: classification.confidence,
+                  reason: classification.reason,
+                },
                 timestamp: new Date().toISOString(),
               },
               ...prevMsgs,
@@ -1646,10 +1968,14 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           saveTenantVault(tenantId, vault);
 
           if (vault.configs?.whatsapp_clean?.autoReplyEnabled) {
+            const webhookMedia = collectMediaForProperties(
+              selectPropertiesForInquiry(textBody, qualification.matchedProperties)
+            );
             await sendWhatsAppCloudMessage(
               tenantId,
               fromPhone,
-              qualification.suggestedReply
+              qualification.suggestedReply,
+              webhookMedia
             );
           }
 
@@ -1712,7 +2038,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           : [];
       const humanAgents = Array.isArray(ws.humanAgents) ? ws.humanAgents : [];
       const agencyName =
-        vault.configs?.lead_form?.agencyName || 'Atelier Estate';
+        vault.configs?.lead_form?.agencyName || 'Estate Flow Ai';
 
       const headerOverrides = {
         provider: String(req.headers['x-llm-provider'] || ''),
@@ -1722,19 +2048,34 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       };
 
       const combinedContext = `${subject}. ${snippet}`.trim();
-      const qualification = await qualifyAndMatchWithOptionalAi(
-        tenant.tenantId,
-        {
-          name: parsed.name,
-          email: parsed.email,
-          propertyInterest: subject || snippet.slice(0, 80),
-          notes: combinedContext,
-        },
-        properties,
-        agencyName,
-        deps,
-        headerOverrides
-      );
+      const [qualification, classification] = await Promise.all([
+        qualifyAndMatchWithOptionalAi(
+          tenant.tenantId,
+          {
+            name: parsed.name,
+            email: parsed.email,
+            propertyInterest: subject || snippet.slice(0, 80),
+            notes: combinedContext,
+          },
+          properties,
+          agencyName,
+          deps,
+          headerOverrides
+        ),
+        classifySingleMessage({
+          tenantId: tenant.tenantId,
+          item: {
+            channel: 'email',
+            senderName: parsed.name,
+            senderAddress: parsed.email,
+            subject,
+            body: snippet,
+          },
+          deps,
+          headerOverrides,
+          timeoutMs: 4500,
+        }),
+      ]);
 
       const existingLeads = Array.isArray(ws.leads) ? [...ws.leads] : [];
       const existingIdx = existingLeads.findIndex(
@@ -1746,6 +2087,12 @@ export function registerLeadIntakeAndWhatsAppRoutes(
 
       if (existingIdx >= 0) {
         const prev = existingLeads[existingIdx];
+        const mergedTags = Array.from(
+          new Set([
+            ...(Array.isArray(prev.tags) ? prev.tags : []),
+            ...(qualification.tags || []),
+          ])
+        ).slice(0, 8);
         const updatedLead = {
           ...prev,
           name: prev.name || parsed.name,
@@ -1753,6 +2100,8 @@ export function registerLeadIntakeAndWhatsAppRoutes(
             Number(prev.qualificationScore || 0),
             qualification.score
           ),
+          tags: mergedTags,
+          matchedRuleReasons: qualification.matchedRuleReasons,
           matchedProperties: qualification.matchedProperties,
           suggestedReply: qualification.suggestedReply,
           lastContacted: 'Emailed via Gmail just now',
@@ -1765,6 +2114,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           alreadyExisted: true,
           lead: updatedLead,
           qualification,
+          classification,
         });
       }
 
@@ -1781,6 +2131,8 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           subject.slice(0, 80) ||
           'Property Inquiry',
         qualificationScore: qualification.score,
+        tags: qualification.tags,
+        matchedRuleReasons: qualification.matchedRuleReasons,
         status: 'AI Qualified',
         assignedEmployeeId: 'marcus',
         assignedHumanAgentId: humanAgents[0]?.id || undefined,
@@ -1798,6 +2150,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
         alreadyExisted: false,
         lead: newLead,
         qualification,
+        classification,
       });
     } catch (err: any) {
       return res.status(500).json({
@@ -1825,7 +2178,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           ? ws.properties
           : [];
       const agencyName =
-        vault.configs?.lead_form?.agencyName || 'Atelier Estate';
+        vault.configs?.lead_form?.agencyName || 'Estate Flow Ai';
 
       const baseQual = runDeterministicQualificationAndMatch(
         {
@@ -1853,20 +2206,12 @@ export function registerLeadIntakeAndWhatsAppRoutes(
       const creds = resolveAiCredentials(tenant.tenantId, deps, headerOverrides);
 
       if (creds && deps.callLlmJson) {
-        const inventorySummary = properties
-          .slice(0, 8)
-          .map(
-            (p: any) =>
-              `- ${p.title} (${p.neighborhood || p.address || ''}, ${
-                p.priceFormatted || `$${p.price}`
-              }, ${p.beds || 0} bd / ${p.baths || 0} ba, ${p.status || 'Active'})`
-          )
-          .join('\n');
+        const inventorySummary = buildPropertyContextForPrompt(properties, 8);
 
         const systemInstruction = [
           `You are a senior real estate advisor at ${agencyName} writing a clear, helpful email reply to a client.`,
           `Write concisely in plain text (no markdown asterisks, no placeholders like [Your Name], sign off cleanly as "${agencyName} Advisory Team").`,
-          `If the buyer asked about listings, recommend 1–3 relevant properties from the active inventory below with real prices.`,
+          `Whenever the buyer asks about listings or a specific property, share ALL available details of the matched property/properties from Active Inventory below (title, highlight tag, status, full address, neighborhood, price, beds, baths, sqft, available tour slots) AND include all photo URLs and the walkthrough video URL.`,
           `Always end with one simple next step (e.g. offering a quick call or private viewing times).`,
           `Return ONLY valid JSON: { "subject": string, "body": string }`,
         ].join('\n');
@@ -1876,7 +2221,11 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           originalSubject ? `Original Email Subject: ${originalSubject}` : '',
           originalBody ? `Original Email Message:\n${originalBody}` : '',
           promptNote ? `Agent's Instruction / Note: ${promptNote}` : '',
-          `Active Inventory:\n${inventorySummary || 'No listings synced yet.'}`,
+          `Active Inventory (full details, photos & video):\n${
+            inventorySummary.length > 0
+              ? JSON.stringify(inventorySummary)
+              : 'No listings synced yet.'
+          }`,
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -1891,13 +2240,19 @@ export function registerLeadIntakeAndWhatsAppRoutes(
             userPrompt,
           });
           if (typeof data?.body === 'string' && data.body.trim().length > 15) {
+            const enrichedBody = ensureReplyIncludesPropertyDetails(
+              data.body.trim(),
+              baseQual.matchedProperties,
+              `${originalSubject} ${originalBody} ${promptNote}`,
+              { includeMediaUrls: true }
+            );
             return res.json({
               ok: true,
               subject:
                 typeof data?.subject === 'string' && data.subject.trim()
                   ? data.subject.trim()
                   : defaultSubject,
-              body: data.body.trim(),
+              body: enrichedBody,
               usedAiModel: `${String(usedProvider || creds.provider).toUpperCase()} · ${
                 usedModel || creds.model
               }`,
@@ -1908,13 +2263,13 @@ export function registerLeadIntakeAndWhatsAppRoutes(
         }
       }
 
-      const topList = baseQual.matchedProperties
-        .slice(0, 2)
-        .map(
-          (p: MatchedPropertyResult) =>
-            `• ${p.title} (${p.neighborhood}) — ${p.priceFormatted}`
-        )
-        .join('\n');
+      const targets = selectPropertiesForInquiry(
+        `${originalSubject} ${originalBody} ${promptNote}`,
+        baseQual.matchedProperties
+      );
+      const topList = targets
+        .map((p) => formatFullPropertyDossierText(p, { includeMediaUrls: true }))
+        .join('\n\n');
 
       const fallbackBody = [
         `Hi ${recipientName.split(' ')[0] || 'there'},`,
@@ -1923,7 +2278,7 @@ export function registerLeadIntakeAndWhatsAppRoutes(
           ? `Thank you for reaching out regarding "${originalSubject}".`
           : `Thank you for getting in touch with ${agencyName}.`,
         topList
-          ? `Based on what you're looking for, here are our closest available matches:\n${topList}`
+          ? `Here are the complete property details, photos, and walkthrough video:\n\n${topList}`
           : `I would be glad to help narrow down the right listings for your budget and preferred neighborhood.`,
         '',
         'Would you like to schedule a quick 10-minute call or private viewing this week?',
@@ -2100,6 +2455,131 @@ export function registerLeadIntakeAndWhatsAppRoutes(
     }
   });
 
+  const attachEmailClassifications = async (
+    tenantId: string,
+    rawMessages: any[],
+    req: Request
+  ) => {
+    if (!Array.isArray(rawMessages) || rawMessages.length === 0) return [];
+    const ws = loadTenantWorkspace(tenantId) || {};
+    const existingLeadEmails = new Set<string>(
+      (Array.isArray(ws.leads) ? ws.leads : [])
+        .map((l: any) => String(l?.email || '').trim().toLowerCase())
+        .filter((e: string) => e.includes('@'))
+    );
+    const headerOverrides = {
+      provider: String(req.headers['x-llm-provider'] || ''),
+      model: String(req.headers['x-llm-model'] || ''),
+      apiKey: String(req.headers['x-llm-api-key'] || ''),
+      baseUrl: String(req.headers['x-llm-base-url'] || ''),
+    };
+    const items: ClassifyMessageInput[] = rawMessages.map((m: any) => {
+      const parsed = parseEmailSenderHeader(String(m?.from || ''));
+      return {
+        id: String(m?.id || ''),
+        channel: 'email',
+        senderName: parsed.name,
+        senderAddress: parsed.email,
+        subject: String(m?.subject || ''),
+        body: String(m?.snippet || ''),
+        labelIds: Array.isArray(m?.labelIds) ? m.labelIds : undefined,
+        hasListUnsubscribe: Boolean(m?.hasListUnsubscribe),
+        isBulkPrecedence: Boolean(m?.isBulkPrecedence),
+        isExistingLeadThread: existingLeadEmails.has(parsed.email.toLowerCase()),
+      };
+    });
+    const classifications = await classifyMessagesBatch({
+      tenantId,
+      items,
+      deps,
+      headerOverrides,
+      timeoutMs: 5000,
+    });
+    return rawMessages.map((m, idx) => ({
+      ...m,
+      classification: classifications[idx],
+    }));
+  };
+
+  app.post('/api/ai/classify-messages', async (req: Request, res: Response) => {
+    try {
+      const tenant = resolveRequestTenant(req);
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
+      if (rawItems.length === 0) {
+        return res.json({ ok: true, classifications: [] });
+      }
+      const ws = loadTenantWorkspace(tenant.tenantId) || {};
+      const existingLeads = Array.isArray(ws.leads) ? ws.leads : [];
+      const existingEmails = new Set<string>(
+        existingLeads
+          .map((l: any) => String(l?.email || '').trim().toLowerCase())
+          .filter((e: string) => e.includes('@'))
+      );
+      const existingPhones = new Set<string>(
+        existingLeads
+          .map((l: any) => normalizePhoneDigits(String(l?.phone || '')))
+          .filter((p: string) => p.length >= 7)
+      );
+
+      const headerOverrides = {
+        provider: String(req.headers['x-llm-provider'] || ''),
+        model: String(req.headers['x-llm-model'] || ''),
+        apiKey: String(req.headers['x-llm-api-key'] || ''),
+        baseUrl: String(req.headers['x-llm-base-url'] || ''),
+      };
+
+      const normalized: ClassifyMessageInput[] = rawItems.map((it: any) => {
+        const ch = String(it?.channel || 'email');
+        const channel: ClassifyMessageInput['channel'] =
+          ch === 'whatsapp' ||
+          ch === 'instagram_dm' ||
+          ch === 'instagram_comment' ||
+          ch === 'facebook_dm' ||
+          ch === 'facebook_comment'
+            ? ch
+            : 'email';
+        const addr = sanitizeText(it?.senderAddress || '', 160);
+        const addrDigits = normalizePhoneDigits(addr);
+        const parsedFrom =
+          channel === 'email' && !addr && it?.from
+            ? parseEmailSenderHeader(String(it.from))
+            : null;
+        const resolvedAddr = parsedFrom?.email || addr;
+        return {
+          id: sanitizeText(it?.id, 120),
+          channel,
+          senderName: parsedFrom?.name || sanitizeText(it?.senderName, 120),
+          senderAddress: resolvedAddr,
+          subject: sanitizeText(it?.subject, 240),
+          body: sanitizeText(it?.body || it?.snippet, 900),
+          labelIds: Array.isArray(it?.labelIds) ? it.labelIds : undefined,
+          hasListUnsubscribe: Boolean(it?.hasListUnsubscribe),
+          isBulkPrecedence: Boolean(it?.isBulkPrecedence),
+          isExistingLeadThread:
+            Boolean(it?.isExistingLeadThread) ||
+            (resolvedAddr.includes('@') &&
+              existingEmails.has(resolvedAddr.toLowerCase())) ||
+            (addrDigits.length >= 7 && existingPhones.has(addrDigits)),
+        };
+      });
+
+      const classifications = await classifyMessagesBatch({
+        tenantId: tenant.tenantId,
+        items: normalized,
+        deps,
+        headerOverrides,
+        timeoutMs: 6500,
+      });
+
+      return res.json({ ok: true, classifications });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: err?.message || 'Could not classify messages.',
+      });
+    }
+  });
+
   app.get('/api/universal-email/inbox', async (req: Request, res: Response) => {
     try {
       const tenant = resolveRequestTenant(req);
@@ -2126,9 +2606,14 @@ export function registerLeadIntakeAndWhatsAppRoutes(
               error: nangoInbox.error || 'Could not read inbox via Nango.',
             });
           }
+          const classifiedMessages = await attachEmailClassifications(
+            tenant.tenantId,
+            nangoInbox.messages || [],
+            req
+          );
           return res.json({
             ok: true,
-            messages: nangoInbox.messages || [],
+            messages: classifiedMessages,
             messagesTotal: nangoInbox.messagesTotal ?? null,
             nextPageToken: nangoInbox.nextPageToken,
             cached: Boolean(nangoInbox.cached),
@@ -2150,9 +2635,15 @@ export function registerLeadIntakeAndWhatsAppRoutes(
         saveTenantVault(tenant.tenantId, vault);
       }
 
+      const classifiedMessages = await attachEmailClassifications(
+        tenant.tenantId,
+        inbox.messages,
+        req
+      );
+
       return res.json({
         ok: true,
-        messages: inbox.messages,
+        messages: classifiedMessages,
         messagesTotal: inbox.messagesTotal,
       });
     } catch (err: any) {

@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T10:18:16.278Z",
+  "updatedAt": "2026-12-22T16:58:19.584Z",
   "llmProvider": "openai",
   "llmModel": "gpt-4o-mini",
   "llmBaseUrl": "",
@@ -9,7 +9,7 @@
     "masterAdminKey": "ADMIN-ESTATE-2026",
     "temporaryLicenseSeeded": true,
     "settings": {
-      "brandName": "Atelier Estate AI",
+      "brandName": "Estate Flow Ai",
       "tagline": "Autonomous 24/7 Real Estate AI Workforce & Omnichannel CRM",
       "whatsappNumber": "",
       "calendlyUrl": "",
@@ -28,8 +28,8 @@
         "planTier": "Growth",
         "billingCycle": "Monthly",
         "status": "ACTIVE",
-        "createdAt": "2026-12-22T11:50:23.368Z",
-        "expiresAt": "2026-12-29T11:50:23.368Z",
+        "createdAt": "2026-12-22T17:04:28.628Z",
+        "expiresAt": "2026-12-29T17:04:28.628Z",
         "notes": "Temporary client sign-in (expires in 7 days; suspend or delete anytime in Developer Panel).",
         "permissions": {
           "assistantAndCalls": true,

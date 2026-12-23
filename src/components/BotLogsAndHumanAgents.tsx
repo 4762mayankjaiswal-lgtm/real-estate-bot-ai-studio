@@ -587,7 +587,7 @@ export const HumanAgentsDirectoryView: React.FC<
     setContactMessage(
       defaultLead
         ? `Hi ${ag.name},\n\nOur AI Lead Manager qualified ${defaultLead.name} (${defaultLead.email}, ${defaultLead.phone}) with a budget of ${defaultLead.budget} (${defaultLead.timeline}) for ${defaultLead.propertyInterest}.\n\nNotes: ${defaultLead.notes}\n\nPlease confirm when you are available to speak with the client or host their private showing.`
-        : `Hi ${ag.name}, please review the latest buyer inquiry in Atelier Estate.`
+        : `Hi ${ag.name}, please review the latest buyer inquiry in Estate Flow Ai.`
     );
   };
 
@@ -1573,7 +1573,7 @@ export const LeadAiAnalysisModal: React.FC<LeadAiAnalysisModalProps> = ({
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500 truncate">
                     {assignedAgent?.email ||
-                      'victoria.sterling@atelierestate.com'}
+                      'victoria.sterling@estateflow.ai'}
                   </div>
                 </div>
               </div>

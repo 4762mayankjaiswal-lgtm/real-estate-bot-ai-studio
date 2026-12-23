@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from 'express';
 
-const APP_NAME = 'Atelier Estate';
-const APP_FULL_NAME = 'Atelier Estate — Brokerage Automation Command Center';
+const APP_NAME = 'Estate Flow Ai';
+const APP_FULL_NAME = 'Estate Flow Ai — Brokerage Automation Command Center';
 const CONTACT_EMAIL = 'khushi4762@gmail.com';
 const EFFECTIVE_DATE = 'December 13, 2026';
 
@@ -278,7 +278,7 @@ export function registerPublicLegalPages(app: Express) {
     const html = renderLayout({
       title: 'Brokerage Automation Command Center',
       description:
-        'Atelier Estate is a real estate CRM and brokerage automation workspace for lead capture, property matching, showing scheduling, and omnichannel client messaging.',
+        'Estate Flow Ai is a real estate CRM and brokerage automation workspace for lead capture, property matching, showing scheduling, and omnichannel client messaging.',
       activeNav: 'home',
       bodyHtml: `
         <div class="card">

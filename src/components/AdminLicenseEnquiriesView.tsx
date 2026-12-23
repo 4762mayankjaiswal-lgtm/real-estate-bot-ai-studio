@@ -19,7 +19,15 @@ import {
   X,
   SlidersHorizontal,
 } from 'lucide-react';
-import { fetchNangoConfig, NangoConfigInfo } from '../services/nangoClient';
+import {
+  fetchNangoConfig,
+  launchNangoConnectFlow,
+  NangoConfigInfo,
+} from '../services/nangoClient';
+import {
+  getStoredWorkspaceAuth,
+  sendGmailMessage,
+} from '../services/googleWorkspace';
 import { ClientPermissions } from './LandingPageView';
 
 export const DEFAULT_FULL_PERMISSIONS: ClientPermissions = {
@@ -195,6 +203,8 @@ export interface B2BEnquiryItem {
   monthlyLeads: string;
   message: string;
   source: string;
+  selectedPlan?: 'Starter' | 'Growth' | 'Enterprise';
+  billingCycle?: 'Monthly' | 'Annual';
   status: 'NEW' | 'CALL_SCHEDULED' | 'PAYMENT_PENDING' | 'PAID_UNLOCKED';
   issuedLicenseKey?: string;
   emailAlertStatus?: string;
@@ -361,7 +371,7 @@ export const AdminLicenseEnquiriesView: React.FC<
   const [showMasterKey, setShowMasterKey] = useState(false);
   const [copiedMaster, setCopiedMaster] = useState(false);
   const [settings, setSettings] = useState({
-    brandName: 'Atelier Estate AI',
+    brandName: 'Estate Flow Ai',
     tagline: 'Real Estate AI Workforce & CRM',
     whatsappNumber: '',
     calendlyUrl: '',
@@ -455,6 +465,7 @@ export const AdminLicenseEnquiriesView: React.FC<
   const [adminSmtpPassword, setAdminSmtpPassword] = useState('');
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
+  const [isConnectingAdminGmail, setIsConnectingAdminGmail] = useState(false);
 
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -801,7 +812,20 @@ export const AdminLicenseEnquiriesView: React.FC<
     setAgencyName(enq.agencyName);
     setClientName(enq.contactName);
     setClientEmail(enq.email);
-    setNotes(`Converted from enquiry (${enq.teamSize}, ${enq.monthlyLeads}).`);
+    if (enq.selectedPlan) {
+      setPlanTier(enq.selectedPlan);
+      if (enq.selectedPlan === 'Starter') {
+        setCreatePermissions({ ...SALES_CRM_PRESET_PERMISSIONS });
+      } else {
+        setCreatePermissions({ ...DEFAULT_FULL_PERMISSIONS });
+      }
+    }
+    if (enq.billingCycle) {
+      setBillingCycle(enq.billingCycle);
+    }
+    setNotes(
+      `Converted from enquiry${enq.selectedPlan ? ` [${enq.selectedPlan}]` : ''} (${enq.teamSize}, ${enq.monthlyLeads}).`
+    );
     setLinkedEnquiryId(enq.id);
     setActiveSubTab('licenses');
   };
@@ -861,6 +885,28 @@ export const AdminLicenseEnquiriesView: React.FC<
     }
   };
 
+  const handleConnectAdminGmail = async () => {
+    setIsConnectingAdminGmail(true);
+    setBannerMessage(null);
+    setErrorMessage(null);
+    try {
+      await launchNangoConnectFlow({
+        purpose: 'channel',
+        providerConfigKey: 'google-mail',
+      });
+      await fetchPortalData();
+      setBannerMessage(
+        'Gmail sender connected to your Admin Control Center. Website enquiries and license emails will send automatically.'
+      );
+    } catch (err: any) {
+      setErrorMessage(
+        err?.message || 'Could not connect Gmail right now. Please try again.'
+      );
+    } finally {
+      setIsConnectingAdminGmail(false);
+    }
+  };
+
   const handleSendTestEnquiryEmail = async () => {
     setIsSendingTestEmail(true);
     setBannerMessage(null);
@@ -882,10 +928,27 @@ export const AdminLicenseEnquiriesView: React.FC<
         setMailTransport(data.mailTransport);
       }
       if (!resp.ok || !data.ok) {
+        const wsAuth = getStoredWorkspaceAuth();
+        if (wsAuth?.accessToken && settings.notificationEmail?.includes('@')) {
+          try {
+            await sendGmailMessage({
+              accessToken: wsAuth.accessToken,
+              to: settings.notificationEmail.trim(),
+              subject: `[Test Website Enquiry] ${settings.brandName || 'Estate Flow Ai'}`,
+              body: `This is a test website enquiry delivery check to ${settings.notificationEmail.trim()}.\n\nTip: Connect 1-Click Gmail or SMTP in Admin Settings for 24/7 unattended backend delivery.`,
+            });
+            setBannerMessage(
+              `Test enquiry sent to ${settings.notificationEmail} via your connected browser Gmail (${wsAuth.userEmail}). Connect 1-Click Gmail or SMTP in Admin Settings for 24/7 unattended delivery.`
+            );
+            return;
+          } catch {
+            // fall through to backend error message
+          }
+        }
         setErrorMessage(
           data.detail ||
             data.error ||
-            'Test email failed. Enter your Gmail sender address & 16-char App Password or connect Gmail via Nango.'
+            'No email sender connected yet — connect 1-Click Gmail or set SMTP in Admin Settings.'
         );
         return;
       }
@@ -1055,9 +1118,21 @@ export const AdminLicenseEnquiriesView: React.FC<
               mailTransport.configured ? 'text-emerald-700' : 'text-amber-700'
             }`}
           >
-            {settings.autoEmailWebLeads
-              ? mailTransport.label
-              : 'Auto-forwarding paused'}
+            {settings.autoEmailWebLeads ? (
+              mailTransport.configured ? (
+                mailTransport.label || `Ready (${mailTransport.provider})`
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('settings')}
+                  className="underline underline-offset-2 hover:text-amber-900 cursor-pointer text-left truncate"
+                >
+                  Sender needed — Configure in Admin Settings
+                </button>
+              )
+            ) : (
+              'Auto-forwarding paused'
+            )}
           </div>
         </div>
 
@@ -1595,6 +1670,15 @@ export const AdminLicenseEnquiriesView: React.FC<
                             <span>{enq.monthlyLeads}</span>
                           </>
                         )}
+                        {enq.selectedPlan && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-emerald-700">
+                              Plan: {enq.selectedPlan}
+                              {enq.billingCycle ? ` (${enq.billingCycle})` : ''}
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       {enq.message && (
@@ -1879,11 +1963,35 @@ export const AdminLicenseEnquiriesView: React.FC<
                 </span>
               </div>
 
-              <div className="px-3 py-2.5 rounded-lg bg-[#FAF9F7] border border-zinc-200/80 text-xs text-zinc-700">
-                Active Delivery Channel:{' '}
-                <span className="font-semibold text-zinc-950">
-                  {mailTransport.label}
-                </span>
+              <div className="px-3 py-2.5 rounded-lg bg-[#FAF9F7] border border-zinc-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-700">
+                <div>
+                  Active Delivery Channel:{' '}
+                  <span className="font-semibold text-zinc-950">
+                    {mailTransport.label ||
+                      (mailTransport.configured
+                        ? mailTransport.provider
+                        : 'No sender configured')}
+                  </span>
+                </div>
+                {nangoInfo?.configured && (
+                  <button
+                    type="button"
+                    disabled={isConnectingAdminGmail}
+                    onClick={handleConnectAdminGmail}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111315] hover:bg-zinc-800 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {isConnectingAdminGmail ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Mail className="w-3 h-3" />
+                    )}
+                    <span>
+                      {mailTransport.configured
+                        ? 'Switch / Connect Gmail (1-Click)'
+                        : 'Connect Gmail (1-Click)'}
+                    </span>
+                  </button>
+                )}
               </div>
 
               <div>
@@ -1928,7 +2036,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                     Optional Direct Gmail SMTP Sender (Encrypted in Admin Vault)
                   </div>
                   <p className="text-[11px] text-zinc-500 mt-0.5">
-                    If you have not connected Gmail via Nango or Universal Email, enter a Gmail address and 16-character App Password here to guarantee instant inbox delivery.
+                    Prefer SMTP instead of 1-Click Gmail? Enter a Gmail address and 16-character App Password below to guarantee instant inbox delivery.
                   </p>
                 </div>
 

@@ -55,7 +55,7 @@ export const PublicLeadFormPage: React.FC<PublicLeadFormPageProps> = ({
 }) => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [agencyName, setAgencyName] = useState('Atelier Estate');
+  const [agencyName, setAgencyName] = useState('Estate Flow Ai');
   const [properties, setProperties] = useState<PublicPropertyOption[]>([]);
 
   const [name, setName] = useState('');
@@ -85,7 +85,7 @@ export const PublicLeadFormPage: React.FC<PublicLeadFormPageProps> = ({
           throw new Error(data.error || 'This inquiry form link is not active.');
         }
         if (active) {
-          setAgencyName(data.agencyName || 'Atelier Estate');
+          setAgencyName(data.agencyName || 'Estate Flow Ai');
           setProperties(Array.isArray(data.properties) ? data.properties : []);
         }
       } catch (err: any) {

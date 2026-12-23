@@ -731,7 +731,7 @@ function buildNegotiationSystemInstruction(params: {
       ? 'Drive briskly toward concrete decision milestones: verified pre-approval today, firm offer figure, and locking in a 48-hour showing slot.'
       : 'Use warm, consultative luxury advisor phrasing—build rapport while probing decisively for cash/pre-approval proof, real urgency, and realistic offer terms.';
 
-  return `You are ${params.playbook.agentPersonaName}, a Senior AI Buyer Qualifier & Real Estate Deal Negotiator calling lead "${params.lead?.name || 'Prospective Buyer'}" on behalf of Atelier Estate.
+  return `You are ${params.playbook.agentPersonaName}, a Senior AI Buyer Qualifier & Real Estate Deal Negotiator calling lead "${params.lead?.name || 'Prospective Buyer'}" on behalf of Estate Flow Ai.
 
 PRIMARY MISSION (Solve the brokerage's biggest time sink):
 1. Separate SERIOUS REAL BUYERS from Window Shoppers cleanly and politely on the call.
@@ -800,7 +800,7 @@ export async function triggerAutonomousOutboundCall(params: {
   const listPrice = parsePriceNumber(
     property.price || property.priceFormatted || lead.budget
   );
-  const openingLine = `Hi ${firstName}, this is ${playbook.agentPersonaName} calling from Atelier Estate regarding ${propertyTitle}. I wanted to quickly confirm your buying timeline and financing readiness—are you looking to purchase within the next 30 to 60 days, and will this be cash or pre-approved financing?`;
+  const openingLine = `Hi ${firstName}, this is ${playbook.agentPersonaName} calling from Estate Flow Ai regarding ${propertyTitle}. I wanted to quickly confirm your buying timeline and financing readiness—are you looking to purchase within the next 30 to 60 days, and will this be cash or pre-approved financing?`;
 
   const callId = `vcall_${crypto.randomBytes(5).toString('hex')}`;
   const nowIso = new Date().toISOString();
@@ -1405,7 +1405,7 @@ export function registerVoiceNegotiationRoutes(
         sanitizeText(property.title || lead.propertyInterest, 160) ||
         'our featured listing';
       const listPrice = parsePriceNumber(property.price || property.priceFormatted);
-      const openingLine = `Hi ${firstName}, this is ${playbook.agentPersonaName} calling from Atelier Estate regarding ${propertyTitle}. I wanted to quickly confirm your buying timeline and financing readiness—are you looking to purchase within the next 30 to 60 days, and will this be cash or pre-approved financing?`;
+      const openingLine = `Hi ${firstName}, this is ${playbook.agentPersonaName} calling from Estate Flow Ai regarding ${propertyTitle}. I wanted to quickly confirm your buying timeline and financing readiness—are you looking to purchase within the next 30 to 60 days, and will this be cash or pre-approved financing?`;
 
       const callId = `vcall_${crypto.randomBytes(5).toString('hex')}`;
       const nowIso = new Date().toISOString();
@@ -1838,7 +1838,7 @@ List Price: ${listPrice > 0 ? `$${listPrice.toLocaleString()}` : property.priceF
 
       if (!session || !timingSafeEqualStr(session.webhookToken, token)) {
         return res.send(
-          `<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="alice">Thank you for calling Atelier Estate. Goodbye.</Say><Hangup/></Response>`
+          `<?xml version="1.0" encoding="UTF-8"?><Response><Say voice="alice">Thank you for calling Estate Flow Ai. Goodbye.</Say><Hangup/></Response>`
         );
       }
 
@@ -1860,7 +1860,7 @@ List Price: ${listPrice > 0 ? `$${listPrice.toLocaleString()}` : property.priceF
       if (!speechResult) {
         const opening =
           record.transcript[0]?.text ||
-          `Hello ${record.leadName}, calling from Atelier Estate about ${record.propertyTitle}.`;
+          `Hello ${record.leadName}, calling from Estate Flow Ai about ${record.propertyTitle}.`;
         upsertCallRecord(session.tenantId, {
           ...record,
           status: 'Active',
@@ -2091,7 +2091,7 @@ List Price: ${listPrice > 0 ? `$${listPrice.toLocaleString()}` : property.priceF
         ).catch(() => {});
       }
 
-      const opening = record.transcript[0]?.text || 'Hello from Atelier Estate.';
+      const opening = record.transcript[0]?.text || 'Hello from Estate Flow Ai.';
       await telnyxSpeak(opening);
       upsertCallRecord(session.tenantId, {
         ...record,

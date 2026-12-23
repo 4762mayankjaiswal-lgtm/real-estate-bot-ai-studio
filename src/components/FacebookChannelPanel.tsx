@@ -64,6 +64,11 @@ interface FbConversation {
   updatedTime: string;
   latestMessage: string;
   messages: FbConversationMessage[];
+  classification?: {
+    category: 'LEAD' | 'NORMAL' | 'PROMOTIONAL';
+    confidence: number;
+    reason: string;
+  };
 }
 
 interface FbComment {
@@ -181,6 +186,9 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
   const [feedMode, setFeedMode] = useState<'messenger' | 'posts' | 'lead_ads'>(
     'messenger'
   );
+  const [dmCategoryFilter, setDmCategoryFilter] = useState<
+    'ALL' | 'LEAD' | 'NORMAL' | 'PROMOTIONAL'
+  >('ALL');
   const [conversations, setConversations] = useState<FbConversation[]>([]);
   const [posts, setPosts] = useState<FbPostItem[]>([]);
   const [leadForms, setLeadForms] = useState<FbLeadAdForm[]>([]);
@@ -1128,64 +1136,147 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
                     No Messenger threads found yet. Send a test message to your Facebook Page and click Refresh Feed.
                   </p>
                 ) : (
-                  <div className="divide-y divide-slate-100">
-                    {conversations.map((conv) => (
-                      <div key={conv.conversationId} className="py-3.5 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="text-xs font-semibold text-slate-900">
-                              {conv.participantName}
-                            </span>
-                            <span className="text-[11px] text-slate-400 ml-2 font-mono">
-                              PSID {conv.participantId}
-                            </span>
-                          </div>
-                          <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                            {formatShortTime(conv.updatedTime)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 line-clamp-2">
-                          {conv.latestMessage}
-                        </p>
-                        <div className="flex items-center gap-2 pt-1">
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-100 pb-3">
+                      {(
+                        [
+                          { id: 'ALL', label: 'All' },
+                          { id: 'LEAD', label: 'Leads' },
+                          { id: 'NORMAL', label: 'Daily Messages' },
+                          { id: 'PROMOTIONAL', label: 'Promotional' },
+                        ] as const
+                      ).map((tab) => {
+                        const count =
+                          tab.id === 'ALL'
+                            ? conversations.length
+                            : conversations.filter(
+                                (c) => c.classification?.category === tab.id
+                              ).length;
+                        const active = dmCategoryFilter === tab.id;
+                        return (
                           <button
+                            key={tab.id}
                             type="button"
-                            onClick={() => {
-                              setReplyTarget({
-                                kind: 'messenger',
-                                id: conv.participantId,
-                                label: conv.participantName,
-                                incomingText: conv.latestMessage,
-                              });
-                              setSendNotice(null);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            onClick={() => setDmCategoryFilter(tab.id)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                              active
+                                ? 'border-zinc-950 bg-zinc-950 text-white'
+                                : 'border-zinc-200 bg-[#FAF9F7] text-zinc-700 hover:bg-zinc-100'
+                            }`}
                           >
-                            <Reply className="w-3 h-3" />
-                            Reply
+                            <span>{tab.label}</span>
+                            <span
+                              className={`font-mono text-[10px] tabular-nums ${
+                                active ? 'text-zinc-300' : 'text-zinc-500'
+                              }`}
+                            >
+                              {count}
+                            </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleImportLead({
-                                key: conv.conversationId,
-                                senderName: conv.participantName,
-                                messageText: conv.latestMessage,
-                                sourceType: 'Messenger DM',
-                              })
-                            }
-                            disabled={importingId === conv.conversationId}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                          >
-                            <UserPlus className="w-3 h-3" />
-                            {importedLabels[conv.conversationId] ||
-                              (importingId === conv.conversationId
-                                ? 'Importing...'
-                                : 'Import Lead')}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                        );
+                      })}
+                    </div>
+
+                    <div className="divide-y divide-slate-100">
+                      {(() => {
+                        const filteredConvos =
+                          dmCategoryFilter === 'ALL'
+                            ? conversations
+                            : conversations.filter(
+                                (c) => c.classification?.category === dmCategoryFilter
+                              );
+                        if (filteredConvos.length === 0) {
+                          return (
+                            <div className="py-8 text-center text-xs text-zinc-500">
+                              No Messenger conversations in this category.
+                            </div>
+                          );
+                        }
+                        return filteredConvos.map((conv) => {
+                          const cls = conv.classification;
+                          const clsLabel =
+                            cls?.category === 'LEAD'
+                              ? 'Lead'
+                              : cls?.category === 'PROMOTIONAL'
+                              ? 'Promotional'
+                              : cls?.category === 'NORMAL'
+                              ? 'Daily Message'
+                              : null;
+                          const clsStyle =
+                            cls?.category === 'LEAD'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : cls?.category === 'PROMOTIONAL'
+                              ? 'border-amber-200 bg-amber-50 text-amber-800'
+                              : 'border-zinc-200 bg-zinc-100 text-zinc-600';
+
+                          return (
+                            <div key={conv.conversationId} className="py-3.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-semibold text-slate-900">
+                                    {conv.participantName}
+                                  </span>
+                                  {clsLabel && (
+                                    <span
+                                      title={cls?.reason || ''}
+                                      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider shrink-0 ${clsStyle}`}
+                                    >
+                                      {clsLabel}
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] text-slate-400 font-mono">
+                                    PSID {conv.participantId}
+                                  </span>
+                                </div>
+                                <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                                  {formatShortTime(conv.updatedTime)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-600 line-clamp-2">
+                                {conv.latestMessage}
+                              </p>
+                              <div className="flex items-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReplyTarget({
+                                      kind: 'messenger',
+                                      id: conv.participantId,
+                                      label: conv.participantName,
+                                      incomingText: conv.latestMessage,
+                                    });
+                                    setSendNotice(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                                >
+                                  <Reply className="w-3 h-3" />
+                                  Reply
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleImportLead({
+                                      key: conv.conversationId,
+                                      senderName: conv.participantName,
+                                      messageText: conv.latestMessage,
+                                      sourceType: 'Messenger DM',
+                                    })
+                                  }
+                                  disabled={importingId === conv.conversationId}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                                >
+                                  <UserPlus className="w-3 h-3" />
+                                  {importedLabels[conv.conversationId] ||
+                                    (importingId === conv.conversationId
+                                      ? 'Importing...'
+                                      : 'Import Lead')}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
                   </div>
                 )
               ) : feedMode === 'posts' ? (

@@ -9,7 +9,7 @@ export interface HostingerExportConfig {
 export function generateHostingerHtmlBundle(config: HostingerExportConfig): string {
   const cleanBackend = (config.backendUrl || window.location.origin).replace(/\/+$/, '');
   const cleanWa = (config.whatsappNumber || '').replace(/[^0-9]/g, '');
-  const brand = config.brandName || 'Atelier Estate AI';
+  const brand = config.brandName || 'Estate Flow Ai';
   const tagline =
     config.tagline || 'Autonomous Real Estate AI Workforce & Brokerage Operating System';
   const calendly = config.calendlyUrl && config.calendlyUrl !== 'https://calendly.com' ? config.calendlyUrl : '';
@@ -36,7 +36,7 @@ export function generateHostingerHtmlBundle(config: HostingerExportConfig): stri
     <div class="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
       <div class="flex items-center gap-3.5">
         <div class="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-serif-display font-bold text-lg shadow-sm">
-          AE
+          EF
         </div>
         <div>
           <span class="text-lg font-bold tracking-tight text-slate-900 block leading-none">${brand}</span>
@@ -115,7 +115,7 @@ export function generateHostingerHtmlBundle(config: HostingerExportConfig): stri
           </div>
           <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1">
             <div class="text-xs font-bold text-emerald-950">3. Direct .ics Calendar Invite Emailed (Resend/Brevo)</div>
-            <p class="text-xs text-emerald-900">Sent RFC 5545 calendar invite + buyer dossier directly to victoria@atelierestate.com & buyer—zero employee login required.</p>
+            <p class="text-xs text-emerald-900">Sent RFC 5545 calendar invite + buyer dossier directly to victoria@estateflow.ai & buyer—zero employee login required.</p>
           </div>
         </div>
       </div>

@@ -934,6 +934,19 @@ export const LeadsFunnelTab: React.FC<LeadsFunnelTabProps> = ({
                             </span>
                           </div>
 
+                          {Array.isArray(lead.tags) && lead.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {lead.tags.slice(0, 3).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 whitespace-nowrap"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
                           <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1.5">
                             {onAnalyzeLeadWithAi && (
                               <button

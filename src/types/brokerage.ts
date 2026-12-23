@@ -221,6 +221,8 @@ export interface PropertyListing {
   sqft: string;
   status: 'Active' | 'Pocket Listing' | 'Under Contract';
   image: string;
+  images?: string[];
+  video?: string;
   HighlightTag: string;
   showingSlots: string[];
 }
@@ -228,12 +230,68 @@ export interface PropertyListing {
 export interface MatchedPropertySummary {
   id: string;
   title: string;
+  address?: string;
   neighborhood: string;
   priceFormatted: string;
   beds: number;
   baths: number;
+  sqft?: string;
+  status?: string;
+  highlightTag?: string;
+  showingSlots?: string[];
+  images?: string[];
+  video?: string;
   matchScore: number;
   reason: string;
+}
+
+export type QualificationRuleField =
+  | 'budget'
+  | 'timeline'
+  | 'contact'
+  | 'intent'
+  | 'keywords';
+
+export type QualificationRuleCondition =
+  | 'min_amount'
+  | 'contains_any'
+  | 'has_phone_and_email'
+  | 'has_phone_or_email'
+  | 'not_empty';
+
+export type LeadTagColor =
+  | 'emerald'
+  | 'amber'
+  | 'blue'
+  | 'violet'
+  | 'rose'
+  | 'slate';
+
+export interface LeadQualificationRule {
+  id: string;
+  label: string;
+  field: QualificationRuleField;
+  condition: QualificationRuleCondition;
+  value: string;
+  points: number;
+  tag?: string;
+  enabled: boolean;
+}
+
+export interface LeadTagDefinition {
+  id: string;
+  name: string;
+  color: LeadTagColor;
+  keywords?: string;
+}
+
+export interface LeadQualificationConfig {
+  baseScore: number;
+  hotThreshold: number;
+  warmThreshold: number;
+  customAiCriteria: string;
+  rules: LeadQualificationRule[];
+  availableTags: LeadTagDefinition[];
 }
 
 export interface ClientLead {
@@ -246,6 +304,8 @@ export interface ClientLead {
   timeline: string;
   propertyInterest: string;
   qualificationScore: number;
+  tags?: string[];
+  matchedRuleReasons?: string[];
   status:
     | 'Unqualified'
     | 'AI Qualified'

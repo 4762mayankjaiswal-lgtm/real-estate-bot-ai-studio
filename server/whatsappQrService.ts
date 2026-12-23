@@ -584,7 +584,7 @@ export async function sendWhatsAppQrMessage(
   try {
     const jid = hasExplicitJid ? overrideJid! : `${digits}@s.whatsapp.net`;
     const sent = await rec.sock.sendMessage(jid, {
-      text: String(textBody || '').trim().slice(0, 1500),
+      text: String(textBody || '').trim().slice(0, 3500),
     });
     return {
       ok: true,
@@ -598,6 +598,124 @@ export async function sendWhatsAppQrMessage(
       error: err?.message || 'Failed to deliver WhatsApp message.',
     };
   }
+}
+
+function isSafeExternalMediaUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host === '::1'
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendWhatsAppQrMediaMessages(params: {
+  tenantId: string;
+  toPhoneRaw: string;
+  overrideJid?: string;
+  images?: Array<{ url: string; caption?: string }>;
+  videos?: Array<{ url: string; caption?: string }>;
+}): Promise<{
+  imagesSent: number;
+  videosSent: number;
+  fallbackLinks: string[];
+}> {
+  const digits = String(params.toPhoneRaw || '').replace(/[^\d]/g, '');
+  const hasExplicitJid = Boolean(
+    params.overrideJid && params.overrideJid.includes('@')
+  );
+  if (!hasExplicitJid && digits.length < 7) {
+    return { imagesSent: 0, videosSent: 0, fallbackLinks: [] };
+  }
+
+  const rec = getOrCreateSessionRecord(params.tenantId);
+  if (rec.status !== 'connected' || !rec.sock) {
+    return { imagesSent: 0, videosSent: 0, fallbackLinks: [] };
+  }
+
+  const jid = hasExplicitJid ? params.overrideJid! : `${digits}@s.whatsapp.net`;
+  let imagesSent = 0;
+  let videosSent = 0;
+  const fallbackLinks: string[] = [];
+
+  const images = Array.isArray(params.images) ? params.images.slice(0, 4) : [];
+  for (const img of images) {
+    if (!img?.url || !isSafeExternalMediaUrl(img.url)) continue;
+    try {
+      const resp = await fetch(img.url, { signal: AbortSignal.timeout(12_000) });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const arr = await resp.arrayBuffer();
+      if (arr.byteLength === 0 || arr.byteLength > 10 * 1024 * 1024) {
+        throw new Error('Image exceeds WhatsApp attachment limit');
+      }
+      const mime = resp.headers.get('content-type')?.split(';')[0] || 'image/jpeg';
+      await rec.sock.sendMessage(jid, {
+        image: Buffer.from(arr),
+        mimetype: mime,
+        caption: img.caption ? img.caption.slice(0, 1000) : undefined,
+      });
+      imagesSent += 1;
+    } catch {
+      fallbackLinks.push(
+        `${img.caption ? `${img.caption}: ` : ''}${img.url}`
+      );
+    }
+  }
+
+  const videos = Array.isArray(params.videos) ? params.videos.slice(0, 2) : [];
+  for (const vid of videos) {
+    if (!vid?.url || !isSafeExternalMediaUrl(vid.url)) continue;
+    try {
+      const resp = await fetch(vid.url, { signal: AbortSignal.timeout(20_000) });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const arr = await resp.arrayBuffer();
+      if (arr.byteLength === 0 || arr.byteLength > 24 * 1024 * 1024) {
+        fallbackLinks.push(
+          `${vid.caption ? `${vid.caption}: ` : ''}${vid.url}`
+        );
+        continue;
+      }
+      const mime = resp.headers.get('content-type')?.split(';')[0] || 'video/mp4';
+      await rec.sock.sendMessage(jid, {
+        video: Buffer.from(arr),
+        mimetype: mime,
+        caption: vid.caption ? vid.caption.slice(0, 1000) : undefined,
+      });
+      videosSent += 1;
+    } catch {
+      fallbackLinks.push(
+        `${vid.caption ? `${vid.caption}: ` : ''}${vid.url}`
+      );
+    }
+  }
+
+  if (fallbackLinks.length > 0 && rec.sock) {
+    try {
+      await rec.sock.sendMessage(jid, {
+        text: `Property Media Links:\n${fallbackLinks.join('\n')}`.slice(0, 3500),
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  return { imagesSent, videosSent, fallbackLinks };
 }
 
 export async function disconnectWhatsAppQrSession(

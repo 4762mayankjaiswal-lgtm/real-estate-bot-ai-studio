@@ -350,7 +350,7 @@ export function resolveRequestTenant(req: Request): TenantSessionPayload {
   return {
     tenantId: 'admin_default',
     role: 'ADMIN',
-    agencyName: 'Atelier Estate AI (Admin)',
+    agencyName: 'Estate Flow Ai (Admin)',
     clientName: 'Brokerage Owner',
     clientEmail: 'khushi4762@gmail.com',
     licenseKey: '',
