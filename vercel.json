@@ -7,6 +7,6 @@
     { "source": "/terms", "destination": "/terms/index.html" },
     { "source": "/terms-of-service", "destination": "/terms/index.html" },
     { "source": "/data-deletion", "destination": "/data-deletion/index.html" },
-    { "source": "/((?!api/|assets/|home|privacy|terms|data-deletion).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|assets/|home|privacy|terms|data-deletion|robots\\.txt|sitemap\\.xml|llms\\.txt|llms-full\\.txt|favicon\\.svg|og-cover\\.jpg|\\.well-known/).*)", "destination": "/index.html" }
   ]
 }

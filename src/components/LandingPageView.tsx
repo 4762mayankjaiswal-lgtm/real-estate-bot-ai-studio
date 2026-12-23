@@ -635,7 +635,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             </span>
           </a>
 
-          <nav className="hidden lg:flex items-center gap-7 text-[13px] font-medium text-zinc-600">
+          <nav aria-label="Primary navigation" className="hidden lg:flex items-center gap-7 text-[13px] font-medium text-zinc-600">
             <a
               href="#platform-tour"
               className="hover:text-zinc-950 transition-colors whitespace-nowrap shrink-0"
@@ -682,6 +682,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         </div>
       </header>
 
+      <main>
       {/* Hero Section — 60/40 Asymmetric Editorial Split */}
       <section className="relative pt-14 pb-20 lg:pt-20 lg:pb-24 border-b border-zinc-200/80 overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -2204,6 +2205,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           </div>
         </div>
       </section>
+      </main>
 
       {/* Quiet Footer */}
       <footer className="py-10 border-t border-zinc-200/80 bg-[#FAF9F7] text-xs text-zinc-500">
@@ -2217,16 +2219,36 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               Brokerages.
             </span>
           </div>
-          <button
-            onClick={() => {
-              setLoginError(null);
-              setShowLicenseModal(true);
-            }}
-            className="text-zinc-900 font-medium hover:underline underline-offset-4 cursor-pointer inline-flex items-center gap-1.5"
-          >
-            <Lock className="w-3.5 h-3.5 text-zinc-500" />
-            <span>Portal &amp; Admin Sign In</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-5">
+            <a
+              href="/home"
+              className="hover:text-zinc-900 transition-colors"
+            >
+              Overview
+            </a>
+            <a
+              href="/privacy"
+              className="hover:text-zinc-900 transition-colors"
+            >
+              Privacy
+            </a>
+            <a
+              href="/terms"
+              className="hover:text-zinc-900 transition-colors"
+            >
+              Terms
+            </a>
+            <button
+              onClick={() => {
+                setLoginError(null);
+                setShowLicenseModal(true);
+              }}
+              className="text-zinc-900 font-medium hover:underline underline-offset-4 cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <Lock className="w-3.5 h-3.5 text-zinc-500" />
+              <span>Portal &amp; Admin Sign In</span>
+            </button>
+          </div>
         </div>
       </footer>
 

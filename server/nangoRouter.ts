@@ -12,7 +12,7 @@ import {
   signTenantSession,
   setTenantSessionCookie,
   sanitizeTenantId,
-} from './tenantStore';
+} from './tenantStore.ts';
 import {
   getResolvedAppUrl,
   signHmacPayload,
@@ -22,11 +22,11 @@ import {
   getRequestCookie,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
-} from './oauthHelpers';
+} from './oauthHelpers.ts';
 import {
   clearNangoAgentSessionCache,
   getOrCreateNangoMcpContext,
-} from './nangoAgentEngine';
+} from './nangoAgentEngine.ts';
 
 const NANGO_NONCE_COOKIE = 'atelier_nango_nonce';
 

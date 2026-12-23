@@ -1,6 +1,6 @@
 import crypto from 'crypto';
-import { getTenantSecretPlain, loadTenantVault } from './tenantStore';
-import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter';
+import { getTenantSecretPlain, loadTenantVault } from './tenantStore.ts';
+import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter.ts';
 
 export type MessageClassCategory = 'LEAD' | 'NORMAL' | 'PROMOTIONAL';
 

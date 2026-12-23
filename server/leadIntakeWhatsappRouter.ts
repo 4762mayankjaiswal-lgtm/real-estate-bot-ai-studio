@@ -12,7 +12,7 @@ import {
   registerAssetRoute,
   findTenantByMetaAsset,
   getTenantIsolationSummary,
-} from './tenantStore';
+} from './tenantStore.ts';
 import {
   startWhatsAppQrSession,
   requestWhatsAppPairingCode,
@@ -22,7 +22,7 @@ import {
   sendWhatsAppQrMediaMessages,
   disconnectWhatsAppQrSession,
   type IncomingWhatsAppQrMessage,
-} from './whatsappQrService';
+} from './whatsappQrService.ts';
 import {
   buildPropertyContextForPrompt,
   collectMediaForProperties,
@@ -32,30 +32,30 @@ import {
   matchPropertiesWithFullDetails,
   selectPropertiesForInquiry,
   type EnrichedPropertyMatch,
-} from './propertyDetailsHelper';
+} from './propertyDetailsHelper.ts';
 import {
   resolveEmailConfigInput,
   verifyUniversalEmailConnection,
   fetchUniversalInboxMessages,
   sendUniversalEmailMessage,
   type UniversalEmailConfig,
-} from './universalEmailService';
+} from './universalEmailService.ts';
 import {
   getTenantNangoEmailConnection,
   sendEmailViaNangoProxy,
   fetchInboxViaNangoProxy,
   disconnectTenantNangoByProvider,
-} from './nangoRouter';
+} from './nangoRouter.ts';
 import {
   classifyMessagesBatch,
   classifySingleMessage,
   type ClassifyMessageInput,
-} from './messageClassifier';
+} from './messageClassifier.ts';
 import {
   normalizeQualificationConfig,
   evaluateQualificationRules,
   type LeadQualificationConfig,
-} from './leadQualificationRules';
+} from './leadQualificationRules.ts';
 
 export type MatchedPropertyResult = EnrichedPropertyMatch;
 

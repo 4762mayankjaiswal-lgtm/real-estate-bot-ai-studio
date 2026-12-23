@@ -11,8 +11,8 @@ import {
   unregisterTenantChannelRoutes,
   findTenantByMetaAsset,
   appendLeadToTenantWorkspace,
-} from './tenantStore';
-import { dispatchThroughPrivateN8n } from './n8nPrebuiltEngine';
+} from './tenantStore.ts';
+import { dispatchThroughPrivateN8n } from './n8nPrebuiltEngine.ts';
 
 interface DiscoveredMetaAsset {
   assetId: string;

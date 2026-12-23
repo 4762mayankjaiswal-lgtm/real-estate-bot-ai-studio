@@ -1,0 +1,14 @@
+{
+  "schema_version": "v1",
+  "name_for_human": "Estate Flow Ai",
+  "name_for_model": "estate_flow_ai",
+  "description_for_human": "Real estate brokerage automation and AI CRM for buyer qualification, property listing responses, and showing scheduling.",
+  "description_for_model": "Estate Flow Ai is a real estate CRM and brokerage automation SaaS platform that qualifies buyer inquiries across web forms, email, and messaging channels, shares property details with photos and video, and dispatches .ics showing invites.",
+  "auth": {
+    "type": "none"
+  },
+  "legal_info_url": "https://real-estate-bot-ai-studio-six.vercel.app/terms",
+  "privacy_policy_url": "https://real-estate-bot-ai-studio-six.vercel.app/privacy",
+  "documentation_url": "https://real-estate-bot-ai-studio-six.vercel.app/home",
+  "llms_txt_url": "https://real-estate-bot-ai-studio-six.vercel.app/llms.txt"
+}

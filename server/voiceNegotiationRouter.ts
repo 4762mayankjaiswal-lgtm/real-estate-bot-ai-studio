@@ -14,8 +14,8 @@ import {
   verifyTenantSessionToken,
   parseCookieHeader,
   TENANT_COOKIE_NAME,
-} from './tenantStore';
-import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter';
+} from './tenantStore.ts';
+import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter.ts';
 
 export type BuyerVerdict =
   | 'Verified Real Buyer'

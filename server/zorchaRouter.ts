@@ -10,8 +10,8 @@ import {
   findTenantByZorchaToken,
   registerAssetRoute,
   appendLeadToTenantWorkspace,
-} from './tenantStore';
-import { dispatchThroughPrivateN8n } from './n8nPrebuiltEngine';
+} from './tenantStore.ts';
+import { dispatchThroughPrivateN8n } from './n8nPrebuiltEngine.ts';
 
 function resolveBaseUrl(req: Request): string {
   const envUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');

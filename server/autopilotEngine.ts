@@ -8,13 +8,13 @@ import {
   loadTenantWorkspace,
   saveTenantWorkspace,
   getTenantIsolationSummary,
-} from './tenantStore';
-import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter';
+} from './tenantStore.ts';
+import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter.ts';
 import {
   fetchUniversalInboxMessages,
   sendUniversalEmailMessage,
   type UniversalEmailConfig,
-} from './universalEmailService';
+} from './universalEmailService.ts';
 import {
   getTenantNangoEmailConnection,
   getTenantNangoInstagramConnection,
@@ -32,16 +32,16 @@ import {
   sendFacebookMessengerViaNangoProxy,
   replyFacebookCommentViaNangoProxy,
   fetchCalendarBookingsViaNangoProxy,
-} from './nangoRouter';
-import { getWhatsAppQrState } from './whatsappQrService';
+} from './nangoRouter.ts';
+import { getWhatsAppQrState } from './whatsappQrService.ts';
 import {
   classifyMessagesBatch,
   type ClassifyMessageInput,
-} from './messageClassifier';
+} from './messageClassifier.ts';
 import {
   normalizeQualificationConfig,
   evaluateQualificationRules,
-} from './leadQualificationRules';
+} from './leadQualificationRules.ts';
 import {
   buildPropertyContextForPrompt,
   ensureReplyIncludesPropertyDetails,
@@ -49,7 +49,7 @@ import {
   isPropertyInquiryMessage,
   matchPropertiesWithFullDetails,
   selectPropertiesForInquiry,
-} from './propertyDetailsHelper';
+} from './propertyDetailsHelper.ts';
 
 const GRAPH_BASE = 'https://graph.facebook.com/v21.0';
 const BASELINE_WINDOW_MS = 60 * 60 * 1000;

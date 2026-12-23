@@ -357,6 +357,34 @@ export function App() {
   );
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const host = window.location.hostname.toLowerCase();
+    if (
+      !host ||
+      host.includes('ais-dev-') ||
+      host.includes('ais-pre-') ||
+      host === 'localhost' ||
+      host === '127.0.0.1'
+    ) {
+      return;
+    }
+    const origin = window.location.origin;
+    const canonicalHref = `${origin}${window.location.pathname}`;
+    const canonicalEl = document.querySelector('link[rel="canonical"]');
+    if (canonicalEl) canonicalEl.setAttribute('href', canonicalHref);
+
+    const ogUrlEl = document.querySelector('meta[property="og:url"]');
+    if (ogUrlEl) ogUrlEl.setAttribute('content', canonicalHref);
+
+    const ogImageUrl = `${origin}/og-cover.jpg`;
+    const ogImageEl = document.querySelector('meta[property="og:image"]');
+    if (ogImageEl) ogImageEl.setAttribute('content', ogImageUrl);
+
+    const twitterImageEl = document.querySelector('meta[name="twitter:image"]');
+    if (twitterImageEl) twitterImageEl.setAttribute('content', ogImageUrl);
+  }, []);
+
+  useEffect(() => {
     fetch('/api/public/portal-config')
       .then((r) => r.json())
       .then((data) => {

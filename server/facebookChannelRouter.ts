@@ -11,8 +11,8 @@ import {
   appendLeadToTenantWorkspace,
   registerAssetRoute,
   unregisterTenantChannelRoutes,
-} from './tenantStore';
-import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter';
+} from './tenantStore.ts';
+import type { LeadIntakeRouterDeps } from './leadIntakeWhatsappRouter.ts';
 import {
   getNangoSecretKey,
   disconnectTenantNangoByProvider,
@@ -22,15 +22,15 @@ import {
   fetchFacebookLeadAdsViaNangoProxy,
   sendFacebookMessengerViaNangoProxy,
   replyFacebookCommentViaNangoProxy,
-} from './nangoRouter';
-import { classifyMessagesBatch } from './messageClassifier';
+} from './nangoRouter.ts';
+import { classifyMessagesBatch } from './messageClassifier.ts';
 import {
   buildPropertyContextForPrompt,
   ensureReplyIncludesPropertyDetails,
   formatFullPropertyDossierText,
   matchPropertiesWithFullDetails,
   selectPropertiesForInquiry,
-} from './propertyDetailsHelper';
+} from './propertyDetailsHelper.ts';
 
 const GRAPH_VERSION = 'v21.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;

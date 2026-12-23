@@ -1,0 +1,22 @@
+# Estate Flow Ai — Public Product Overview
+
+Website: https://real-estate-bot-ai-studio-six.vercel.app/
+
+## What Is Estate Flow Ai?
+Estate Flow Ai is a real estate brokerage automation platform and CRM built to help real estate teams respond to buyer inquiries faster, organize active property listings, and schedule property tours without requiring field agents to learn extra CRM software.
+
+## Core Features
+- **Omnichannel Lead Capture**: Connects web lead forms, email, WhatsApp, Instagram, Facebook, and voice inquiries into one brokerage pipeline.
+- **Automated Property Details**: Replies to buyer property inquiries with listing specifications, photos, and walkthrough videos.
+- **Lead Filtering & Prioritization**: Separates genuine buyer leads from newsletters and general messages.
+- **Calendar Coordination**: Checks showing availability and sends `.ics` calendar invitations directly to assigned real estate agents.
+
+## Plans
+- **Starter**: $249/month billed annually ($299/month monthly) — Up to 5 field agents
+- **Growth**: $579/month billed annually ($699/month monthly) — Up to 20 field agents
+- **Enterprise**: $1,240/month billed annually ($1,490/month monthly) — Unlimited field agents
+
+## Frequently Asked Questions
+- **Do field agents need to log into a separate CRM?** No. Confirmed tours email an `.ics` calendar invite directly to the assigned agent.
+- **Can brokerages customize how buyers are qualified?** Yes. Teams can configure budget, timeline, and buyer qualification tags for their market.
+- **How are property inquiries answered?** Buyers receive matching listing specifications along with property photos and walkthrough video.

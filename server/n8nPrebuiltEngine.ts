@@ -4,7 +4,7 @@ import path from 'path';
 import {
   getTenantSecretPlain,
   setTenantSecretPlain,
-} from './tenantStore';
+} from './tenantStore.ts';
 
 export interface PrebuiltN8nWorkflowSpec {
   slug: string;

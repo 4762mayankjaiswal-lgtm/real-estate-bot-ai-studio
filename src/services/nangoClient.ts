@@ -29,12 +29,43 @@ function getTenantSessionHeaders(): Record<string, string> {
   return token ? { 'X-Tenant-Session': token } : {};
 }
 
+export async function safeReadJsonResponse<T = any>(
+  res: Response,
+  fallbackError = 'Unexpected server response.'
+): Promise<T> {
+  const raw = await res.text();
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    const trimmed = raw.trim();
+    const looksLikeStatic404 =
+      res.status === 404 ||
+      trimmed.toLowerCase().includes('page could not be found') ||
+      trimmed.toLowerCase().includes('cannot post') ||
+      trimmed.toLowerCase().includes('cannot get');
+
+    if (looksLikeStatic404) {
+      throw new Error(
+        'Backend API endpoint not found on this host (HTTP 404). Make sure you are running on the full-stack Node/Express server URL (not static-only frontend hosting), or use Direct Access Token.'
+      );
+    }
+    throw new Error(
+      trimmed
+        ? `${fallbackError} (HTTP ${res.status}: ${trimmed.slice(0, 120)})`
+        : `${fallbackError} (HTTP ${res.status})`
+    );
+  }
+}
+
 export async function fetchNangoConfig(): Promise<NangoConfigInfo> {
   const res = await fetch('/api/nango/config', {
     credentials: 'include',
     headers: getTenantSessionHeaders(),
   });
-  const data = await res.json();
+  const data = await safeReadJsonResponse<any>(
+    res,
+    'Could not load Nango configuration.'
+  );
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Could not load Nango configuration.');
   }
@@ -49,7 +80,10 @@ export async function fetchNangoConnections(): Promise<{
     credentials: 'include',
     headers: getTenantSessionHeaders(),
   });
-  const data = await res.json();
+  const data = await safeReadJsonResponse<any>(
+    res,
+    'Could not load Nango connections.'
+  );
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Could not load Nango connections.');
   }
@@ -90,7 +124,10 @@ export async function fetchNangoCatalog(
     credentials: 'include',
     headers: getTenantSessionHeaders(),
   });
-  const data = await res.json();
+  const data = await safeReadJsonResponse<any>(
+    res,
+    'Could not query Nango catalog.'
+  );
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Could not query Nango catalog.');
   }
@@ -114,8 +151,7 @@ export async function enableNangoIntegration(provider: string): Promise<{
     },
     body: JSON.stringify({ provider }),
   });
-  const data = await res.json();
-  return data;
+  return safeReadJsonResponse(res, 'Could not enable integration.');
 }
 
 export async function fetchNangoAgentSession(
@@ -128,7 +164,10 @@ export async function fetchNangoAgentSession(
       headers: getTenantSessionHeaders(),
     }
   );
-  const data = await res.json();
+  const data = await safeReadJsonResponse<any>(
+    res,
+    'Could not load Nango agent session.'
+  );
   return {
     ok: Boolean(data.ok),
     configured: Boolean(data.configured),
@@ -155,7 +194,7 @@ export async function enableAllManagedNangoApps(): Promise<{
       ...getTenantSessionHeaders(),
     },
   });
-  return res.json();
+  return safeReadJsonResponse(res, 'Could not enable managed apps.');
 }
 
 export async function disconnectNangoConnection(
@@ -171,7 +210,10 @@ export async function disconnectNangoConnection(
     },
     body: JSON.stringify({ connectionId, providerConfigKey }),
   });
-  const data = await res.json();
+  const data = await safeReadJsonResponse<any>(
+    res,
+    'Could not disconnect integration.'
+  );
   if (!res.ok || !data.ok) {
     throw new Error(data.error || 'Could not disconnect integration.');
   }
@@ -202,7 +244,10 @@ export async function launchNangoConnectFlow(options: {
       providerConfigKey: options.providerConfigKey || undefined,
     }),
   });
-  const sessionData = await sessionRes.json();
+  const sessionData = await safeReadJsonResponse<any>(
+    sessionRes,
+    'Could not start 1-click connection.'
+  );
   if (!sessionRes.ok || !sessionData.ok || !sessionData.connectLink) {
     throw new Error(
       sessionData.error ||
@@ -268,7 +313,10 @@ export async function launchNangoConnectFlow(options: {
             providerConfigKey: directProviderKey || undefined,
           }),
         });
-        const compData = await compRes.json();
+        const compData = await safeReadJsonResponse<any>(
+          compRes,
+          'Could not finalize Nango authorization.'
+        );
         if (!compRes.ok || !compData.ok) {
           throw new Error(
             compData.error ||
@@ -376,7 +424,7 @@ export async function launchNangoConnectFlow(options: {
           },
         }
       )
-        .then((r) => r.json())
+        .then((r) => safeReadJsonResponse<any>(r))
         .then((status) => {
           if (status?.connected && !completing && !settled) {
             void finalize(status.connectionId, status.providerConfigKey);

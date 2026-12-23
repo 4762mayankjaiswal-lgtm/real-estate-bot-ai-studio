@@ -20,7 +20,10 @@ import {
 } from 'lucide-react';
 import { ClientLead, PropertyListing } from '../types/brokerage';
 import { LlmProviderSettings } from './GuidedOnboardingModal';
-import { launchNangoConnectFlow } from '../services/nangoClient';
+import {
+  launchNangoConnectFlow,
+  safeReadJsonResponse,
+} from '../services/nangoClient';
 
 interface InstagramStatusData {
   connected: boolean;
@@ -222,7 +225,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
         credentials: 'include',
         headers: getTenantSessionHeaders(),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not load Instagram status.'
+      );
       if (res.ok && data.ok) {
         setStatus(data);
         setAutoReplyDm(Boolean(data.autoReplyEnabled));
@@ -260,7 +266,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
           credentials: 'include',
           headers: getTenantSessionHeaders(),
         });
-        const data = await res.json();
+        const data = await safeReadJsonResponse<any>(
+          res,
+          'Could not load Instagram feed.'
+        );
         if (!res.ok || !data.ok) {
           throw new Error(data.error || 'Could not load Instagram feed.');
         }
@@ -320,7 +329,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
               headers: getTenantSessionHeaders(),
             }
           );
-          const pendingData = await pendingRes.json();
+          const pendingData = await safeReadJsonResponse<any>(
+            pendingRes,
+            'Could not load authorized Instagram accounts.'
+          );
           if (!pendingRes.ok || !pendingData.ok) {
             throw new Error(
               pendingData.error || 'Could not load authorized Instagram accounts.'
@@ -380,7 +392,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
         },
         body: JSON.stringify({ selectionId, assetId }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not bind Instagram account.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not bind Instagram account.');
       }
@@ -415,7 +430,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
         credentials: 'include',
         headers: getTenantSessionHeaders(),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not start Meta login.'
+      );
       if (!res.ok || !data.ok || !data.url) {
         throw new Error(
           data.error ||
@@ -472,7 +490,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
           igAccountId: igIdInput.trim() || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not verify Instagram token.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not verify Instagram token.');
       }
@@ -521,7 +542,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
           assistantPrompt: assistantPrompt.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not save Instagram settings.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not save Instagram settings.');
       }
@@ -588,7 +612,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
           properties,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not import Instagram lead.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not import Instagram lead.');
       }
@@ -645,7 +672,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
           properties,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not draft Instagram reply.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not draft Instagram reply.');
       }
@@ -699,7 +729,10 @@ export const InstagramChannelPanel: React.FC<InstagramChannelPanelProps> = ({
         },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not send Instagram reply.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not send Instagram reply.');
       }

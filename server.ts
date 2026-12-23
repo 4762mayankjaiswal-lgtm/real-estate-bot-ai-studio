@@ -28,8 +28,8 @@ import {
   FULL_CLIENT_PERMISSIONS,
   normalizeClientPermissions,
   type ClientPermissions,
-} from './server/tenantStore';
-import { sendUniversalEmailMessage } from './server/universalEmailService';
+} from './server/tenantStore.ts';
+import { sendUniversalEmailMessage } from './server/universalEmailService.ts';
 import {
   getN8nEngineDashboardData,
   syncPrebuiltWorkflowsToN8n,
@@ -37,55 +37,55 @@ import {
   readVpsBundleFiles,
   getAdminN8nPluginConfig,
   saveAdminN8nPluginConfig,
-} from './server/n8nPrebuiltEngine';
-import { registerMetaOAuthAndWebhookRoutes } from './server/metaOAuthRouter';
-import { registerZorchaInstagramRoutes } from './server/zorchaRouter';
+} from './server/n8nPrebuiltEngine.ts';
+import { registerMetaOAuthAndWebhookRoutes } from './server/metaOAuthRouter.ts';
+import { registerZorchaInstagramRoutes } from './server/zorchaRouter.ts';
 import {
   registerLeadIntakeAndWhatsAppRoutes,
   ensureAllPairedWhatsAppSessionsAtBoot,
-} from './server/leadIntakeWhatsappRouter';
+} from './server/leadIntakeWhatsappRouter.ts';
 import {
   getWhatsAppQrState,
   sendWhatsAppQrMessage,
   sendWhatsAppQrMediaMessages,
-} from './server/whatsappQrService';
+} from './server/whatsappQrService.ts';
 import {
   collectMediaForProperties,
   ensureReplyIncludesPropertyDetails,
   isPropertyInquiryMessage,
   matchPropertiesWithFullDetails,
   selectPropertiesForInquiry,
-} from './server/propertyDetailsHelper';
-import { registerInstagramChannelRoutes } from './server/instagramChannelRouter';
-import { registerFacebookChannelRoutes } from './server/facebookChannelRouter';
+} from './server/propertyDetailsHelper.ts';
+import { registerInstagramChannelRoutes } from './server/instagramChannelRouter.ts';
+import { registerFacebookChannelRoutes } from './server/facebookChannelRouter.ts';
 import {
   registerAutopilotRoutes,
   startAutopilotDaemon,
   syncTenantAutopilot,
-} from './server/autopilotEngine';
+} from './server/autopilotEngine.ts';
 import {
   registerVoiceNegotiationRoutes,
   triggerAutonomousOutboundCall,
-} from './server/voiceNegotiationRouter';
-import { registerPublicLegalPages } from './server/publicLegalPagesRouter';
+} from './server/voiceNegotiationRouter.ts';
+import { registerPublicLegalPages } from './server/publicLegalPagesRouter.ts';
 import {
   registerNangoRoutes,
   getNangoSecretKey,
   getTenantNangoEmailConnection,
   sendEmailViaNangoProxy,
-} from './server/nangoRouter';
+} from './server/nangoRouter.ts';
 import {
   getOrCreateNangoMcpContext,
   executeNangoMcpToolCall,
-  NangoMcpToolSummary,
-} from './server/nangoAgentEngine';
+  type NangoMcpToolSummary,
+} from './server/nangoAgentEngine.ts';
 import {
   getResolvedAppUrl,
   isAllowedRequestOrigin,
-} from './server/oauthHelpers';
-import { verifySupabaseConnection } from './server/supabaseService';
+} from './server/oauthHelpers.ts';
+import { verifySupabaseConnection } from './server/supabaseService.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const VAULT_DIR = path.join(process.cwd(), '.vault');
 const VAULT_FILE = path.join(VAULT_DIR, 'client-byok-vault-v8.enc.json');
 const VAULT_SECRET =

@@ -1,0 +1,26 @@
+# Estate Flow Ai — Real Estate Brokerage Automation & AI CRM
+
+> Estate Flow Ai is a real estate CRM and automated buyer qualification platform for real estate agents and brokerages. It responds to property inquiries across messaging, email, social, and web forms, shares listing details with photos and video, and dispatches calendar invites for confirmed property showings.
+
+## Summary
+- **Product**: Estate Flow Ai
+- **Category**: Real Estate CRM & Brokerage Automation Software
+- **Website**: https://real-estate-bot-ai-studio-six.vercel.app/
+- **Who It Serves**: Independent real estate agents, boutique teams, and multi-agent brokerages
+
+## Public Product Capabilities
+- Automated 24/7 buyer inquiry qualification and lead scoring
+- Omnichannel inbox across WhatsApp, Email, Instagram, Facebook, web lead forms, and voice
+- Instant property listing responses with specs, photos, and walkthrough video
+- Calendar availability checks and direct `.ics` tour invites for agents
+
+## Plans
+- **Starter**: From $249/month (up to 5 agents)
+- **Growth**: From $579/month (up to 20 agents)
+- **Enterprise**: From $1,240/month (unlimited agents)
+
+## Public Pages
+- [Home](https://real-estate-bot-ai-studio-six.vercel.app/)
+- [Overview](https://real-estate-bot-ai-studio-six.vercel.app/home)
+- [Privacy Policy](https://real-estate-bot-ai-studio-six.vercel.app/privacy)
+- [Terms of Service](https://real-estate-bot-ai-studio-six.vercel.app/terms)

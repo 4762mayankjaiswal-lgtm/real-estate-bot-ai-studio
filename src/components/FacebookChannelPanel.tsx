@@ -19,7 +19,10 @@ import {
 } from 'lucide-react';
 import { ClientLead, PropertyListing } from '../types/brokerage';
 import { LlmProviderSettings } from './GuidedOnboardingModal';
-import { launchNangoConnectFlow } from '../services/nangoClient';
+import {
+  launchNangoConnectFlow,
+  safeReadJsonResponse,
+} from '../services/nangoClient';
 
 interface FacebookStatusData {
   connected: boolean;
@@ -230,7 +233,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
         credentials: 'include',
         headers: getTenantSessionHeaders(),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not load Facebook status.'
+      );
       if (res.ok && data.ok) {
         setStatus(data);
         setAutoReplyMessenger(Boolean(data.autoReplyEnabled));
@@ -276,7 +282,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
           credentials: 'include',
           headers: getTenantSessionHeaders(),
         });
-        const data = await res.json();
+        const data = await safeReadJsonResponse<any>(
+          res,
+          'Could not load Facebook feed.'
+        );
         if (!res.ok || !data.ok) {
           throw new Error(data.error || 'Could not load Facebook feed.');
         }
@@ -333,7 +342,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
             assetId,
           }),
         });
-        const data = await res.json();
+        const data = await safeReadJsonResponse<any>(
+          res,
+          'Could not bind Facebook Page.'
+        );
         if (!res.ok || !data.ok) {
           throw new Error(data.error || 'Could not bind Facebook Page.');
         }
@@ -383,7 +395,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
               headers: getTenantSessionHeaders(),
             }
           );
-          const pendingData = await pendingRes.json();
+          const pendingData = await safeReadJsonResponse<any>(
+            pendingRes,
+            'Could not load authorized Facebook Pages.'
+          );
           if (!pendingRes.ok || !pendingData.ok) {
             throw new Error(
               pendingData.error || 'Could not load authorized Facebook Pages.'
@@ -444,7 +459,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
         credentials: 'include',
         headers: getTenantSessionHeaders(),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not start Meta OAuth.'
+      );
       if (!res.ok || !data.ok || !data.url) {
         throw new Error(
           data.error ||
@@ -502,7 +520,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
           alsoConnectInstagram,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not verify Meta token.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not verify Meta token.');
       }
@@ -556,7 +577,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
           assistantPrompt: assistantPrompt.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not save Facebook settings.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not save Facebook settings.');
       }
@@ -626,7 +650,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
           properties,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not import lead.'
+      );
       if (!res.ok || !data.ok || !data.lead) {
         throw new Error(data.error || 'Could not import lead.');
       }
@@ -673,7 +700,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
           properties,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not draft AI reply.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not draft AI reply.');
       }
@@ -729,7 +759,10 @@ export const FacebookChannelPanel: React.FC<FacebookChannelPanelProps> = ({
         },
         body: JSON.stringify(bodyPayload),
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse<any>(
+        res,
+        'Could not send Facebook reply.'
+      );
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not send Facebook reply.');
       }

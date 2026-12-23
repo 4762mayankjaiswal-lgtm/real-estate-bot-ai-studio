@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { sanitizeTenantId } from './tenantStore';
-import { getNangoHost, getNangoSecretKey } from './nangoRouter';
+import { sanitizeTenantId } from './tenantStore.ts';
+import { getNangoHost, getNangoSecretKey } from './nangoRouter.ts';
 
 export interface NangoAgentSessionInfo {
   sessionId: string;

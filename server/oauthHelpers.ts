@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
-import { parseCookieHeader } from './tenantStore';
+import { parseCookieHeader } from './tenantStore.ts';
 
 /**
  * Resolve the canonical public APP_URL from environment first (required inside
