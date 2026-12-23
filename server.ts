@@ -10,6 +10,8 @@ import {
   deriveTenantIdFromLicense,
   signTenantSession,
   verifyTenantSessionToken,
+  signPendingAuthToken,
+  verifyPendingAuthToken,
   setTenantSessionCookie,
   clearTenantSessionCookie,
   loadTenantVault,
@@ -83,7 +85,11 @@ import {
   getResolvedAppUrl,
   isAllowedRequestOrigin,
 } from './server/oauthHelpers.ts';
-import { verifySupabaseConnection } from './server/supabaseService.ts';
+import {
+  getServerSupabaseClient,
+  getSupabaseConfig,
+  verifySupabaseConnection,
+} from './server/supabaseService.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const VAULT_DIR = path.join(process.cwd(), '.vault');
@@ -4955,6 +4961,8 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     expiresAt: string;
     lastLoginAt?: string;
     notes?: string;
+    discoverySource?: string;
+    discoveryDetail?: string;
     permissions?: ClientPermissions;
   }
 
@@ -5024,7 +5032,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           brandName: 'Estate Flow Ai',
           tagline: 'Autonomous 24/7 Real Estate AI Workforce & Omnichannel CRM',
           whatsappNumber: connectedWa || '',
-          calendlyUrl: '',
+          calendlyUrl: 'https://calendly.com/4762mayankjaiswal/30min',
           notificationEmail:
             getSecretPlain('RESEND_FROM_EMAIL') ||
             getSecretPlain('BREVO_FROM_EMAIL') ||
@@ -5034,7 +5042,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           requireLicenseLock: true,
           autoEmailWebLeads: true,
         },
-        licenses: [createTemporaryClientLicense()],
+        licenses: [],
         enquiries: [],
       };
       saveVault(vault);
@@ -5055,8 +5063,14 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         vault.b2bPortal.settings.whatsappNumber = connectedWa;
         dirty = true;
       }
-      if (vault.b2bPortal.settings?.calendlyUrl === 'https://calendly.com') {
-        vault.b2bPortal.settings.calendlyUrl = '';
+      if (
+        !vault.b2bPortal.settings?.calendlyUrl ||
+        vault.b2bPortal.settings?.calendlyUrl === 'https://calendly.com'
+      ) {
+        vault.b2bPortal.settings = {
+          ...vault.b2bPortal.settings,
+          calendlyUrl: 'https://calendly.com/4762mayankjaiswal/30min',
+        };
         dirty = true;
       }
       if (typeof vault.b2bPortal.settings?.autoEmailWebLeads !== 'boolean') {
@@ -6065,6 +6079,20 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       };
       const signedToken = signTenantSession(sessionPayload);
       setTenantSessionCookie(res, signedToken);
+      if (cleanEmail) {
+        upsertTenantAccount({
+          tenantId: 'admin_default',
+          email: cleanEmail,
+          agencyName: sessionPayload.agencyName,
+          clientName: sessionPayload.clientName,
+          role: 'ADMIN',
+          licenseKey: cleanKey,
+          planTier: 'Enterprise',
+          permissions: { ...FULL_CLIENT_PERMISSIONS },
+          createdAt: new Date().toISOString(),
+          lastLoginAt: new Date().toISOString(),
+        });
+      }
       return res.json({
         ok: true,
         role: 'ADMIN',
@@ -6137,7 +6165,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
     upsertTenantAccount({
       tenantId,
-      email: matched.clientEmail.toLowerCase(),
+      email: (cleanEmail || matched.clientEmail || '').toLowerCase(),
       agencyName: matched.agencyName,
       clientName: matched.clientName,
       role: 'CLIENT',
@@ -6154,6 +6182,570 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       token: signedToken,
       session: sessionPayload,
     });
+  });
+
+  // 2A-bis. Register every new signup as a LOCKED client dashboard in Admin Panel
+  app.post('/api/auth/register-signup', async (req, res) => {
+    const {
+      email,
+      password,
+      agencyName,
+      clientName,
+      discoverySource,
+      discoveryDetail,
+    } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return res.status(400).json({ ok: false, error: 'Valid email is required.' });
+    }
+    if (cleanPassword.length < 6) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Password must be at least 6 characters.',
+      });
+    }
+
+    const state = loadB2BPortalState();
+    const adminEmail = String(
+      state.settings.notificationEmail || 'khushi4762@gmail.com'
+    )
+      .trim()
+      .toLowerCase();
+    if (cleanEmail === adminEmail || cleanEmail === 'khushi4762@gmail.com') {
+      return res.status(400).json({
+        ok: false,
+        error: 'This email is reserved for the platform administrator. Please use Sign In instead.',
+      });
+    }
+
+    const accounts = loadTenantAccounts();
+    const existingAcct = accounts.find(
+      (a) => a.email.toLowerCase() === cleanEmail
+    );
+    const existing = state.licenses.find(
+      (l) => l.clientEmail.toLowerCase() === cleanEmail
+    );
+
+    if (existing && existingAcct?.passwordHash) {
+      return res.status(409).json({
+        ok: false,
+        error: 'An account with this email already exists. Please sign in instead.',
+      });
+    }
+
+    const internalKey =
+      existing?.licenseKey ||
+      `ACCT-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+    const displayAgency =
+      String(agencyName || '').trim() ||
+      existing?.agencyName ||
+      cleanEmail.split('@')[1]?.split('.')[0] ||
+      'New Agency Signup';
+    const displayClient =
+      String(clientName || '').trim() ||
+      existing?.clientName ||
+      cleanEmail.split('@')[0] ||
+      'Client';
+
+    const newAccount: B2BClientLicense = existing
+      ? {
+          ...existing,
+          agencyName: displayAgency,
+          clientName: displayClient,
+          discoverySource:
+            String(discoverySource || '').trim() || existing.discoverySource,
+          discoveryDetail:
+            String(discoveryDetail || '').trim() || existing.discoveryDetail,
+        }
+      : {
+          id: `lic_${Date.now()}`,
+          agencyName: displayAgency,
+          clientName: displayClient,
+          clientEmail: cleanEmail,
+          licenseKey: internalKey,
+          planTier: 'Growth',
+          billingCycle: 'Monthly',
+          status: 'SUSPENDED', // Locked by default until Admin unlocks after demo call
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 86400000 * 3650).toISOString(),
+          notes: 'New signup — locked pending demo call & admin unlock.',
+          discoverySource: String(discoverySource || '').trim() || undefined,
+          discoveryDetail: String(discoveryDetail || '').trim() || undefined,
+          permissions: { ...FULL_CLIENT_PERMISSIONS },
+        };
+
+    if (!existing) {
+      state.licenses = [newAccount, ...state.licenses];
+    } else {
+      state.licenses = state.licenses.map((l) =>
+        l.id === existing.id ? newAccount : l
+      );
+    }
+    saveB2BPortalState(state);
+
+    const passwordCreds =
+      cleanPassword.length >= 6 ? hashPassword(cleanPassword) : null;
+    const tenantId = deriveTenantIdFromLicense(internalKey, 'CLIENT');
+
+    upsertTenantAccount({
+      tenantId,
+      email: cleanEmail,
+      agencyName: newAccount.agencyName,
+      clientName: newAccount.clientName,
+      role: 'CLIENT',
+      licenseKey: internalKey,
+      planTier: newAccount.planTier,
+      permissions: newAccount.permissions,
+      discoverySource: newAccount.discoverySource,
+      discoveryDetail: newAccount.discoveryDetail,
+      ...(passwordCreds
+        ? {
+            passwordSalt: passwordCreds.salt,
+            passwordHash: passwordCreds.hash,
+          }
+        : {}),
+      createdAt: newAccount.createdAt,
+      lastLoginAt: newAccount.createdAt,
+    });
+
+    // If service_role key is configured, auto-create confirmed user without sending Supabase emails
+    let supabaseCreatedOnServer = false;
+    try {
+      const sbCfg = getSupabaseConfig();
+      if (sbCfg.keyMode === 'service_role' && cleanPassword.length >= 6) {
+        const sb = getServerSupabaseClient();
+        const { error: adminCreateErr } = await sb.auth.admin.createUser({
+          email: cleanEmail,
+          password: cleanPassword,
+          email_confirm: true,
+          user_metadata: {
+            full_name: displayClient,
+            agency_name: displayAgency,
+          },
+        });
+        if (!adminCreateErr || /already/i.test(adminCreateErr.message || '')) {
+          supabaseCreatedOnServer = true;
+        }
+      }
+    } catch {
+      // Non-blocking
+    }
+
+    const fallbackToken = signPendingAuthToken(cleanEmail);
+
+    return res.json({
+      ok: true,
+      status: newAccount.status,
+      accountId: newAccount.id,
+      supabaseCreatedOnServer,
+      fallbackToken,
+    });
+  });
+
+  // 2A-bis2. Fallback Email + Password Sign-In when Supabase hits email rate limit / confirmation hold
+  app.post('/api/auth/client-signin-fallback', (req, res) => {
+    const { email, password } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+
+    if (!cleanEmail || !cleanPassword) {
+      return res.status(400).json({ ok: false, error: 'Email and password are required.' });
+    }
+
+    const state = loadB2BPortalState();
+    const adminEmail = String(
+      state.settings.notificationEmail || 'khushi4762@gmail.com'
+    )
+      .trim()
+      .toLowerCase();
+
+    // Admin account must always authenticate via Supabase Auth
+    if (cleanEmail === adminEmail || cleanEmail === 'khushi4762@gmail.com') {
+      return res.status(401).json({
+        ok: false,
+        error: 'Invalid email or password.',
+      });
+    }
+
+    const accounts = loadTenantAccounts();
+    const acct = accounts.find((a) => a.email.toLowerCase() === cleanEmail);
+    if (!acct || !acct.passwordSalt || !acct.passwordHash) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Invalid email or password.',
+      });
+    }
+
+    if (!verifyPassword(cleanPassword, acct.passwordSalt, acct.passwordHash)) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Invalid email or password.',
+      });
+    }
+
+    const matched = state.licenses.find(
+      (l) => l.clientEmail.toLowerCase() === cleanEmail
+    );
+    if (!matched) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Account not found. Please sign up first.',
+      });
+    }
+
+    const discoverySource =
+      matched.discoverySource || acct.discoverySource || '';
+    const tenantId = deriveTenantIdFromLicense(matched.licenseKey, 'CLIENT');
+    const resolvedPermissions = normalizeClientPermissions(
+      matched.permissions,
+      false
+    );
+
+    const sessionPayload = {
+      tenantId,
+      role: 'CLIENT' as const,
+      agencyName: matched.agencyName,
+      clientName: matched.clientName,
+      clientEmail: cleanEmail,
+      licenseKey: matched.licenseKey,
+      planTier: matched.planTier,
+      permissions: resolvedPermissions,
+      issuedAt: Date.now(),
+    };
+    const signedToken = signTenantSession(sessionPayload);
+
+    if (matched.status !== 'ACTIVE') {
+      return res.json({
+        ok: true,
+        activated: false,
+        locked: true,
+        discoverySource,
+        agencyName: matched.agencyName,
+        clientName: matched.clientName,
+        fallbackToken: signPendingAuthToken(cleanEmail),
+        error:
+          'Your dashboard is currently locked. Book a free demo call on Calendly and our team will unlock your workspace.',
+      });
+    }
+
+    matched.lastLoginAt = new Date().toISOString();
+    saveB2BPortalState(state);
+    setTenantSessionCookie(res, signedToken);
+
+    return res.json({
+      ok: true,
+      activated: true,
+      locked: false,
+      discoverySource,
+      role: 'CLIENT',
+      token: signedToken,
+      session: sessionPayload,
+    });
+  });
+
+  // 2A-ter. Save "How did you find us?" answer after Sign In
+  app.post('/api/auth/save-discovery', async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '');
+      const bearerToken = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : String(req.body?.accessToken || '').trim();
+
+      if (!bearerToken) {
+        return res.status(401).json({ ok: false, error: 'Missing authentication token.' });
+      }
+
+      let verifiedEmail = '';
+      const pendingEmail = verifyPendingAuthToken(bearerToken);
+      if (pendingEmail) {
+        verifiedEmail = pendingEmail;
+      } else {
+        const sb = getServerSupabaseClient();
+        const { data: userData, error: userErr } = await sb.auth.getUser(bearerToken);
+        if (!userErr && userData?.user?.email) {
+          verifiedEmail = userData.user.email.trim().toLowerCase();
+        } else {
+          const tenantPayload = verifyTenantSessionToken(bearerToken);
+          if (tenantPayload?.clientEmail && tenantPayload.role !== 'ADMIN') {
+            verifiedEmail = tenantPayload.clientEmail.trim().toLowerCase();
+          }
+        }
+      }
+
+      if (!verifiedEmail) {
+        return res.status(401).json({ ok: false, error: 'Invalid user session.' });
+      }
+
+      const discoverySource = String(req.body?.discoverySource || '').trim();
+      const discoveryDetail = String(req.body?.discoveryDetail || '').trim();
+      if (!discoverySource) {
+        return res.status(400).json({ ok: false, error: 'Please choose how you found us.' });
+      }
+
+      const state = loadB2BPortalState();
+      let updated = false;
+      state.licenses = state.licenses.map((lic) => {
+        if (lic.clientEmail.toLowerCase() === verifiedEmail) {
+          updated = true;
+          return {
+            ...lic,
+            discoverySource,
+            discoveryDetail: discoveryDetail || lic.discoveryDetail,
+          };
+        }
+        return lic;
+      });
+      if (updated) {
+        saveB2BPortalState(state);
+      }
+
+      const accounts = loadTenantAccounts();
+      const existingAcct = accounts.find(
+        (a) => a.email.toLowerCase() === verifiedEmail
+      );
+      if (existingAcct) {
+        upsertTenantAccount({
+          ...existingAcct,
+          discoverySource,
+          discoveryDetail: discoveryDetail || existingAcct.discoveryDetail,
+        });
+      }
+
+      return res.json({
+        ok: true,
+        discoverySource,
+        discoveryDetail,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: err?.message || 'Unable to save response.',
+      });
+    }
+  });
+
+  // 2A-quater. Verify whether an authenticated user's dashboard is Unlocked or Locked
+  app.post('/api/auth/check-email-activation', async (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '');
+      const bearerToken = authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : String(req.body?.accessToken || '').trim();
+
+      if (!bearerToken) {
+        return res.status(401).json({
+          ok: false,
+          activated: false,
+          error: 'Missing authentication token.',
+        });
+      }
+
+      let verifiedEmail = '';
+      let userMeta: Record<string, any> = {};
+      let isSupabaseVerified = false;
+      const pendingEmail = verifyPendingAuthToken(bearerToken);
+      if (pendingEmail) {
+        verifiedEmail = pendingEmail;
+      } else {
+        const sb = getServerSupabaseClient();
+        const { data: userData, error: userErr } = await sb.auth.getUser(bearerToken);
+        if (!userErr && userData?.user?.email) {
+          verifiedEmail = userData.user.email.trim().toLowerCase();
+          userMeta = userData.user.user_metadata || {};
+          isSupabaseVerified = true;
+        } else {
+          const tenantPayload = verifyTenantSessionToken(bearerToken);
+          if (tenantPayload?.clientEmail && tenantPayload.role !== 'ADMIN') {
+            verifiedEmail = tenantPayload.clientEmail.trim().toLowerCase();
+          }
+        }
+      }
+
+      if (!verifiedEmail) {
+        return res.status(401).json({
+          ok: false,
+          activated: false,
+          error: 'Unable to verify account session.',
+        });
+      }
+
+      const state = loadB2BPortalState();
+      const accounts = loadTenantAccounts();
+      const matchedAccount = accounts.find(
+        (a) => a.email.toLowerCase() === verifiedEmail
+      );
+      const adminEmail = String(
+        state.settings.notificationEmail || 'khushi4762@gmail.com'
+      )
+        .trim()
+        .toLowerCase();
+
+      const isOwnerAdmin =
+        isSupabaseVerified &&
+        (verifiedEmail === adminEmail ||
+          verifiedEmail === 'khushi4762@gmail.com' ||
+          matchedAccount?.role === 'ADMIN' ||
+          userMeta?.license_role === 'ADMIN');
+
+      if (isOwnerAdmin) {
+        const sessionPayload = {
+          tenantId: 'admin_default',
+          role: 'ADMIN' as const,
+          agencyName: `${state.settings.brandName} (Admin)`,
+          clientName: 'Brokerage Owner',
+          clientEmail: verifiedEmail,
+          licenseKey: state.masterAdminKey,
+          planTier: 'Enterprise',
+          permissions: { ...FULL_CLIENT_PERMISSIONS },
+          issuedAt: Date.now(),
+        };
+        const signedToken = signTenantSession(sessionPayload);
+        setTenantSessionCookie(res, signedToken);
+        return res.json({
+          ok: true,
+          activated: true,
+          locked: false,
+          isAdmin: true,
+          discoverySource: 'admin',
+          role: 'ADMIN',
+          token: signedToken,
+          session: sessionPayload,
+        });
+      }
+
+      let matched = state.licenses.find(
+        (lic) => lic.clientEmail.toLowerCase() === verifiedEmail
+      );
+
+      // Ensure every signed-in client appears in Admin Panel for 1-click Lock/Unlock
+      if (!matched) {
+        const internalKey = `ACCT-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+        matched = {
+          id: `lic_${Date.now()}`,
+          agencyName:
+            String(userMeta?.agency_name || '').trim() ||
+            matchedAccount?.agencyName ||
+            verifiedEmail.split('@')[1]?.split('.')[0] ||
+            'Client Workspace',
+          clientName:
+            String(userMeta?.full_name || '').trim() ||
+            matchedAccount?.clientName ||
+            verifiedEmail.split('@')[0] ||
+            'Client',
+          clientEmail: verifiedEmail,
+          licenseKey: internalKey,
+          planTier: 'Growth',
+          billingCycle: 'Monthly',
+          status: 'SUSPENDED',
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 86400000 * 3650).toISOString(),
+          notes: 'Signed in — awaiting admin dashboard unlock.',
+          discoverySource:
+            String(userMeta?.discovery_source || '').trim() ||
+            matchedAccount?.discoverySource ||
+            undefined,
+          discoveryDetail:
+            String(userMeta?.discovery_detail || '').trim() ||
+            matchedAccount?.discoveryDetail ||
+            undefined,
+          permissions: { ...FULL_CLIENT_PERMISSIONS },
+        };
+        state.licenses = [matched, ...state.licenses];
+        saveB2BPortalState(state);
+      }
+
+      const discoverySource =
+        matched.discoverySource ||
+        matchedAccount?.discoverySource ||
+        String(userMeta?.discovery_source || '').trim() ||
+        '';
+
+      if (matched.status !== 'ACTIVE') {
+        return res.json({
+          ok: true,
+          activated: false,
+          locked: true,
+          discoverySource,
+          agencyName: matched.agencyName,
+          clientName: matched.clientName,
+          error:
+            'Your dashboard is currently locked. Book a free demo call on Calendly and our team will unlock your workspace.',
+        });
+      }
+
+      if (
+        matched.expiresAt &&
+        new Date(matched.expiresAt).getTime() < Date.now()
+      ) {
+        return res.json({
+          ok: true,
+          activated: false,
+          locked: true,
+          discoverySource,
+          agencyName: matched.agencyName,
+          clientName: matched.clientName,
+          error:
+            'Your workspace access has expired. Book a call on Calendly or contact our team to renew.',
+        });
+      }
+
+      matched.lastLoginAt = new Date().toISOString();
+      if (!matched.discoverySource && discoverySource) {
+        matched.discoverySource = discoverySource;
+      }
+      saveB2BPortalState(state);
+
+      const tenantId = deriveTenantIdFromLicense(matched.licenseKey, 'CLIENT');
+      const resolvedPermissions = normalizeClientPermissions(
+        matched.permissions,
+        false
+      );
+      const sessionPayload = {
+        tenantId,
+        role: 'CLIENT' as const,
+        agencyName: matched.agencyName,
+        clientName: matched.clientName,
+        clientEmail: verifiedEmail,
+        licenseKey: matched.licenseKey,
+        planTier: matched.planTier,
+        permissions: resolvedPermissions,
+        issuedAt: Date.now(),
+      };
+      const signedToken = signTenantSession(sessionPayload);
+      setTenantSessionCookie(res, signedToken);
+
+      upsertTenantAccount({
+        tenantId,
+        email: verifiedEmail,
+        agencyName: matched.agencyName,
+        clientName: matched.clientName,
+        role: 'CLIENT',
+        licenseKey: matched.licenseKey,
+        planTier: matched.planTier,
+        permissions: resolvedPermissions,
+        discoverySource: discoverySource || matched.discoverySource,
+        discoveryDetail: matched.discoveryDetail || matchedAccount?.discoveryDetail,
+        createdAt: matched.createdAt || new Date().toISOString(),
+        lastLoginAt: new Date().toISOString(),
+      });
+
+      return res.json({
+        ok: true,
+        activated: true,
+        locked: false,
+        discoverySource,
+        role: 'CLIENT',
+        token: signedToken,
+        session: sessionPayload,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        activated: false,
+        error: err?.message || 'Unable to verify account status.',
+      });
+    }
   });
 
   // 2B. Email + Password Tenant Registration (Activated with License Key -> Private Isolated Workspace)
@@ -6459,10 +7051,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
       ok: true,
       masterAdminKey: state.masterAdminKey,
       settings: state.settings,
-      licenses: state.licenses.map((lic) => ({
-        ...lic,
-        permissions: normalizeClientPermissions(lic.permissions, false),
-      })),
+      licenses: state.licenses
+        .filter((lic) => lic.id !== 'lic_temporary')
+        .map((lic) => ({
+          ...lic,
+          permissions: normalizeClientPermissions(lic.permissions, false),
+        })),
       enquiries: state.enquiries,
       mailTransport: detectActiveAdminMailTransport(),
     });
@@ -6585,19 +7179,12 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     if (!agencyName || !clientEmail) {
       return res.status(400).json({
         ok: false,
-        error: 'Agency Name and Client Email are required to generate a license key.',
+        error: 'Agency Name and Client Email are required to add a client dashboard.',
       });
     }
 
-    const randomHex = crypto.randomBytes(4).toString('hex').toUpperCase();
-    const randomPart2 = Math.floor(1000 + Math.random() * 9000);
-    const tierPrefix =
-      planTier === 'Enterprise'
-        ? 'ENT'
-        : planTier === 'Starter'
-        ? 'STR'
-        : 'PRO';
-    const generatedKey = `ESTATE-${tierPrefix}-${randomPart2}-${randomHex}`;
+    const cleanEmail = String(clientEmail).trim().toLowerCase();
+    const internalAccountKey = `ACCT-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
 
     const daysValid =
       billingCycle === 'Lifetime'
@@ -6611,24 +7198,45 @@ ${JSON.stringify(reminderItems, null, 2)}`;
         : new Date(Date.now() + 86400000 * daysValid).toISOString();
 
     const normalizedPerms = normalizeClientPermissions(permissions, false);
-
-    const newLicense: B2BClientLicense = {
-      id: `lic_${Date.now()}`,
-      agencyName: String(agencyName).trim(),
-      clientName: String(clientName || agencyName).trim(),
-      clientEmail: String(clientEmail).trim(),
-      licenseKey: generatedKey,
-      planTier: planTier || 'Growth',
-      billingCycle: billingCycle || 'Monthly',
-      status: 'ACTIVE',
-      createdAt: new Date().toISOString(),
-      expiresAt: computedExpiry,
-      notes: String(notes || 'Payment verified on call.').trim(),
-      permissions: normalizedPerms,
-    };
-
     const state = loadB2BPortalState();
-    state.licenses = [newLicense, ...state.licenses];
+    const existingIdx = state.licenses.findIndex(
+      (l) => l.clientEmail.toLowerCase() === cleanEmail
+    );
+
+    const savedClient: B2BClientLicense =
+      existingIdx !== -1
+        ? {
+            ...state.licenses[existingIdx],
+            agencyName: String(agencyName).trim(),
+            clientName: String(clientName || agencyName).trim(),
+            planTier: planTier || state.licenses[existingIdx].planTier || 'Growth',
+            billingCycle:
+              billingCycle || state.licenses[existingIdx].billingCycle || 'Monthly',
+            status: 'ACTIVE',
+            expiresAt: computedExpiry,
+            notes: String(notes || 'Dashboard unlocked by Admin.').trim(),
+            permissions: normalizedPerms,
+          }
+        : {
+            id: `lic_${Date.now()}`,
+            agencyName: String(agencyName).trim(),
+            clientName: String(clientName || agencyName).trim(),
+            clientEmail: cleanEmail,
+            licenseKey: internalAccountKey,
+            planTier: planTier || 'Growth',
+            billingCycle: billingCycle || 'Monthly',
+            status: 'ACTIVE',
+            createdAt: new Date().toISOString(),
+            expiresAt: computedExpiry,
+            notes: String(notes || 'Dashboard unlocked by Admin.').trim(),
+            permissions: normalizedPerms,
+          };
+
+    if (existingIdx !== -1) {
+      state.licenses[existingIdx] = savedClient;
+    } else {
+      state.licenses = [savedClient, ...state.licenses];
+    }
 
     if (enquiryId) {
       state.enquiries = state.enquiries.map((enq) =>
@@ -6636,7 +7244,6 @@ ${JSON.stringify(reminderItems, null, 2)}`;
           ? {
               ...enq,
               status: 'PAID_UNLOCKED',
-              issuedLicenseKey: generatedKey,
             }
           : enq
       );
@@ -6645,19 +7252,18 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     saveB2BPortalState(state);
 
     let emailDeliveryNote = '';
-    if (sendEmailToClient !== false && newLicense.clientEmail.includes('@')) {
+    if (sendEmailToClient !== false && savedClient.clientEmail.includes('@')) {
+      const portalUrl =
+        state.settings.backendUrl || getResolvedAppUrl(req) || 'https://real-estate-bot-ai-studio.onrender.com';
       const dispatchRes = await dispatchInternalEmailNotification(
-        newLicense.clientEmail,
-        `Your ${state.settings.brandName} License Key & Portal Access (${newLicense.agencyName})`,
-        `Welcome to ${state.settings.brandName}, ${newLicense.clientName}!\n\n` +
-          `Your onboarding setup for ${newLicense.agencyName} (${newLicense.planTier} - ${newLicense.billingCycle}) is active.\n\n` +
-          `=========================================\n` +
-          `LICENSE KEY:  ${newLicense.licenseKey}\n` +
-          `=========================================\n\n` +
+        savedClient.clientEmail,
+        `Your ${state.settings.brandName} Dashboard is Unlocked (${savedClient.agencyName})`,
+        `Welcome to ${state.settings.brandName}, ${savedClient.clientName}!\n\n` +
+          `Your brokerage dashboard for ${savedClient.agencyName} (${savedClient.planTier} Plan) has been unlocked.\n\n` +
           `How to Sign In:\n` +
-          `1. Open the portal and click "Portal Sign In".\n` +
-          `2. Enter your License Key above.\n` +
-          `3. Connect your channels and manage your brokerage workspace.\n\n` +
+          `1. Open ${portalUrl}\n` +
+          `2. Click "Sign In" and log in with your email (${savedClient.clientEmail}) and password.\n` +
+          `3. Connect your channels and launch your AI workforce.\n\n` +
           `Welcome aboard,\n${state.settings.brandName} Team`
       );
       emailDeliveryNote = dispatchRes.detail;
@@ -6665,8 +7271,8 @@ ${JSON.stringify(reminderItems, null, 2)}`;
 
     res.json({
       ok: true,
-      license: newLicense,
-      licenses: state.licenses,
+      license: savedClient,
+      licenses: state.licenses.filter((l) => l.id !== 'lic_temporary'),
       enquiries: state.enquiries,
       emailDeliveryNote,
     });
@@ -6795,7 +7401,7 @@ ${JSON.stringify(reminderItems, null, 2)}`;
     saveB2BPortalState(state);
     res.json({
       ok: true,
-      licenses: state.licenses,
+      licenses: state.licenses.filter((l) => l.id !== 'lic_temporary'),
     });
   });
 

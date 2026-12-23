@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ShieldCheck,
   Sparkles,
   Lock,
-  KeyRound,
   ArrowRight,
   CheckCircle2,
   MessageSquare,
@@ -20,15 +19,21 @@ import {
   ChevronDown,
   Calculator,
   SlidersHorizontal,
+  Globe,
+  Search,
+  Users,
+  Compass,
+  Play,
+  Megaphone,
+  Share2,
 } from 'lucide-react';
 import villaSolarisImg from '../assets/images/listing_villa_solaris_1794639287799.jpg';
 import mercerPenthouseImg from '../assets/images/listing_mercer_penthouse_1794639289255.jpg';
 import pacificBluffImg from '../assets/images/listing_pacific_bluff_1794639289498.jpg';
 import beaconTownhouseImg from '../assets/images/listing_beacon_townhouse_1794639290786.jpg';
-import {
-  signInWithSupabaseEmail,
-  signUpWithSupabaseEmail,
-} from '../services/supabaseCrmService';
+import { supabase } from '../supabaseClient.js';
+import { saveDiscoveryToSupabaseUser } from '../services/supabaseCrmService';
+import { safeReadJsonResponse } from '../services/nangoClient';
 
 export interface ClientPermissions {
   assistantAndCalls: boolean;
@@ -132,7 +137,7 @@ const PRICING_PLANS: PricingPlanSpec[] = [
     ctaLabel: 'Request Enterprise',
     highlights: [
       'Everything in Growth with unlimited field agents',
-      'Granular module & editing rights per office license key',
+      'Granular module & editing rights per brokerage workspace',
       'White-glove SMTP, Resend, Meta & telephony setup',
       'Custom AI model & prompt governance across teams',
       'Priority engineering onboarding & dedicated support line',
@@ -202,11 +207,58 @@ const BROKER_FAQS = [
   },
   {
     q: 'Is our brokerage database completely isolated from other real estate agencies?',
-    a: 'Yes. Each client receives an individual License Key mapped to an isolated tenant workspace, keeping listings, buyer leads, channel credentials, scoring rules, and call transcripts strictly separated.',
+    a: 'Yes. Every approved client account runs inside an isolated tenant workspace, keeping listings, buyer leads, channel credentials, scoring rules, and call transcripts strictly separated.',
   },
   {
     q: 'Can we customize how AI qualifies and tags buyers for our specific market?',
     a: 'Yes. Inside Channels & Intake you can adjust the Base Score, Hot/Warm thresholds, custom AI qualification criteria, point-based scoring rules (budget floor, timeline, cash/pre-approval), and automatic buyer tags.',
+  },
+];
+
+const DISCOVERY_SOURCE_OPTIONS: Array<{
+  id: string;
+  label: string;
+  hint: string;
+}> = [
+  {
+    id: 'AI / LLM (ChatGPT, Perplexity, Claude)',
+    label: 'AI / LLM',
+    hint: 'ChatGPT, Perplexity, Claude, Gemini',
+  },
+  {
+    id: 'Instagram',
+    label: 'Instagram',
+    hint: 'Reels, profile or DM outreach',
+  },
+  {
+    id: 'Paid Ad (Meta / Google)',
+    label: 'Paid Ad',
+    hint: 'Instagram, Facebook or Google Ads',
+  },
+  {
+    id: 'Google Search',
+    label: 'Google Search',
+    hint: 'Organic search or article',
+  },
+  {
+    id: 'YouTube',
+    label: 'YouTube',
+    hint: 'Video walkthrough or channel',
+  },
+  {
+    id: 'LinkedIn',
+    label: 'LinkedIn',
+    hint: 'Feed post or connection',
+  },
+  {
+    id: 'Friend / Referral',
+    label: 'Referral',
+    hint: 'Recommended by a broker or partner',
+  },
+  {
+    id: 'Other',
+    label: 'Other',
+    hint: 'Podcast, event, newsletter, etc.',
   },
 ];
 
@@ -228,17 +280,222 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   const [activeShowcaseTab, setActiveShowcaseTab] = useState<
     'workforce' | 'live_scorer' | 'agent_dispatch' | 'funnel'
   >('workforce');
-  const [showLicenseModal, setShowLicenseModal] = useState(false);
-  const [showKeyText, setShowKeyText] = useState(false);
+  const [showLicenseModal, setShowLicenseModal] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/login' ||
+        window.location.pathname === '/signup')
+  );
 
-  // Auth Modal State (Client License Key / Master Admin Key or Supabase Email Account)
-  const [authMode, setAuthMode] = useState<'license' | 'supabase_signin' | 'supabase_signup'>('license');
-  const [licenseKeyInput, setLicenseKeyInput] = useState('');
+  // Auth Modal State: Sign In -> Discovery Survey -> Dashboard (or Book Free Demo if Locked);
+  // Sign Up -> Immediately Locked & Book a Free Demo Call (Calendly)
+  const [authMode, setAuthMode] = useState<
+    'signin' | 'signup' | 'discovery_survey' | 'book_demo'
+  >(() =>
+    typeof window !== 'undefined' && window.location.pathname === '/signup'
+      ? 'signup'
+      : 'signin'
+  );
+  const [pendingAuthPayload, setPendingAuthPayload] = useState<{
+    userId: string;
+    email: string;
+    agencyName?: string;
+    clientName?: string;
+    accessToken: string;
+    unlockedSession: ActiveLicenseSession | null;
+    locked: boolean;
+  } | null>(null);
+  const [authNameInput, setAuthNameInput] = useState('');
+  const [authAgencyInput, setAuthAgencyInput] = useState('');
   const [authEmailInput, setAuthEmailInput] = useState('');
   const [authPasswordInput, setAuthPasswordInput] = useState('');
+  const [selectedDiscoverySource, setSelectedDiscoverySource] = useState('');
+  const [discoveryDetailInput, setDiscoveryDetailInput] = useState('');
+  const [isSavingDiscovery, setIsSavingDiscovery] = useState(false);
   const [authInfoMessage, setAuthInfoMessage] = useState<string | null>(null);
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<
+    string | null
+  >(null);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [isVerifyingLicense, setIsVerifyingLicense] = useState(false);
+
+  // Sync /login and /signup routes (including redirects from protected private pages)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncAuthRoute = () => {
+      const path = window.location.pathname.toLowerCase();
+      if (path === '/login') {
+        setAuthMode('signin');
+        setShowLicenseModal(true);
+      } else if (path === '/signup') {
+        setAuthMode('signup');
+        setShowLicenseModal(true);
+      }
+    };
+    syncAuthRoute();
+    window.addEventListener('popstate', syncAuthRoute);
+    return () => window.removeEventListener('popstate', syncAuthRoute);
+  }, []);
+
+  // Thank You Page & Redirect State after Meeting Scheduled
+  const [showThankYouPage, setShowThankYouPage] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined' &&
+      window.location.pathname === '/thank-you'
+  );
+  const [thankYouDetails, setThankYouDetails] = useState<{
+    email?: string;
+    slotLabel?: string;
+    source?: 'calendly' | 'strategy_call';
+  } | null>(null);
+  const [redirectCountdown, setRedirectCountdown] = useState<number>(5);
+
+  const returnToWebsite = () => {
+    setShowThankYouPage(false);
+    setShowLicenseModal(false);
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname !== '/') {
+        window.history.pushState({}, '', '/');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const triggerThankYouPage = (details?: {
+    email?: string;
+    slotLabel?: string;
+    source?: 'calendly' | 'strategy_call';
+  }) => {
+    setThankYouDetails(details || null);
+    setShowLicenseModal(false);
+    setRedirectCountdown(5);
+    setShowThankYouPage(true);
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname !== '/thank-you') {
+        window.history.pushState({}, '', '/thank-you');
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
+  // Detect return from Supabase email verification link (?code=... or #access_token=...&type=signup)
+  // and keep unapproved users locked on the demo/survey flow instead of auto-entering the dashboard.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rawParams = `${window.location.search}${window.location.hash}`;
+    const isVerificationCallback =
+      /type=(signup|email|magiclink)/i.test(rawParams) ||
+      /[?&]code=/.test(window.location.search);
+    if (!isVerificationCallback) return;
+
+    let cancelled = false;
+    const inspectVerifiedSession = async (accessToken: string, userId: string, userEmail: string) => {
+      if (cancelled) return;
+      try {
+        const checkResp = await fetch('/api/auth/check-email-activation', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({}),
+        });
+        const checkData = await safeReadJsonResponse<any>(
+          checkResp,
+          'Unable to verify account status.'
+        );
+        if (cancelled) return;
+
+        window.history.replaceState({}, '', '/');
+        setPendingConfirmationEmail(null);
+
+        if (
+          checkResp.ok &&
+          checkData.ok &&
+          (checkData.isAdmin || checkData.session?.role === 'ADMIN') &&
+          checkData.activated &&
+          checkData.session
+        ) {
+          onUnlockSuccess({
+            ...checkData.session,
+            supabaseUserId: userId,
+            token: checkData.token,
+          });
+          return;
+        }
+
+        const unlockedSession: ActiveLicenseSession | null =
+          checkResp.ok && checkData.ok && checkData.activated && checkData.session
+            ? {
+                ...checkData.session,
+                supabaseUserId: userId,
+                token: checkData.token,
+              }
+            : null;
+
+        setPendingAuthPayload({
+          userId,
+          email: userEmail,
+          agencyName: checkData?.agencyName || checkData?.session?.agencyName || '',
+          clientName: checkData?.clientName || checkData?.session?.clientName || '',
+          accessToken,
+          unlockedSession,
+          locked: !unlockedSession,
+        });
+        setShowLicenseModal(true);
+
+        if (!checkData?.discoverySource) {
+          setSelectedDiscoverySource('');
+          setDiscoveryDetailInput('');
+          setAuthMode('discovery_survey');
+          setAuthInfoMessage(
+            'Email confirmed! Please answer one quick question before continuing.'
+          );
+          return;
+        }
+
+        if (unlockedSession) {
+          onUnlockSuccess(unlockedSession);
+          return;
+        }
+
+        setAuthMode('book_demo');
+        setAuthInfoMessage(
+          'Email confirmed! Your dashboard stays locked until you book a free demo call and our team unlocks your workspace.'
+        );
+      } catch {
+        window.history.replaceState({}, '', '/');
+      }
+    };
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.access_token && session.user) {
+        void inspectVerifiedSession(
+          session.access_token,
+          session.user.id,
+          session.user.email || ''
+        );
+      }
+    });
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (data?.session?.access_token && data.session.user) {
+        void inspectVerifiedSession(
+          data.session.access_token,
+          data.session.user.id,
+          data.session.user.email || ''
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   // Interactive Live AI Lead Scorer Demo State
   const [demoScenarioId, setDemoScenarioId] = useState<string>('cash_villa');
@@ -291,9 +548,56 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     null
   );
 
+  // Listen for Calendly inline embed 'calendly.event_scheduled' events
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleCalendlyMessage = (event: MessageEvent) => {
+      if (!event.origin) return;
+      try {
+        const originUrl = new URL(event.origin);
+        const isCalendlyOrigin =
+          originUrl.protocol === 'https:' &&
+          (originUrl.hostname === 'calendly.com' ||
+            originUrl.hostname.endsWith('.calendly.com'));
+        if (!isCalendlyOrigin) return;
+      } catch {
+        return;
+      }
+
+      if (event.data && event.data.event === 'calendly.event_scheduled') {
+        triggerThankYouPage({
+          email:
+            pendingAuthPayload?.email ||
+            authEmailInput.trim() ||
+            email.trim() ||
+            undefined,
+          source: 'calendly',
+        });
+      }
+    };
+
+    window.addEventListener('message', handleCalendlyMessage);
+    return () => window.removeEventListener('message', handleCalendlyMessage);
+  }, [pendingAuthPayload?.email, authEmailInput, email]);
+
+  // Countdown & auto-redirect from Thank You page back to website ("/")
+  useEffect(() => {
+    if (!showThankYouPage) return;
+    if (redirectCountdown <= 0) {
+      returnToWebsite();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRedirectCountdown((prev) => prev - 1);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [showThankYouPage, redirectCountdown]);
+
   const brandName = portalSettings?.brandName || 'Estate Flow Ai';
   const whatsappNumber = portalSettings?.whatsappNumber || '';
-  const calendlyUrl = portalSettings?.calendlyUrl || '';
+  const calendlyUrl =
+    portalSettings?.calendlyUrl ||
+    'https://calendly.com/4762mayankjaiswal/30min';
 
   // Live Scorer Evaluation (mirrors /server/leadQualificationRules.ts defaults)
   const liveScoreOutput = useMemo(() => {
@@ -428,67 +732,95 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     }
   };
 
-  const handleVerifyLicense = async (e: React.FormEvent) => {
+  const handleDiscoverySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedDiscoverySource) {
+      setLoginError('Please select how you heard about us.');
+      return;
+    }
     setLoginError(null);
-    setIsVerifyingLicense(true);
+    setIsSavingDiscovery(true);
 
-    const cleanKey = licenseKeyInput.trim();
-    const isTemporaryWord = cleanKey.toLowerCase() === 'temporary';
-
-    const unlockStaticTemporaryWorkspace = () => {
-      onUnlockSuccess({
-        role: 'CLIENT',
-        agencyName: `${brandName} Preview`,
-        clientName: 'Temporary Access',
-        clientEmail: 'temporary',
-        licenseKey: 'temporary',
-        planTier: 'Enterprise',
-      });
-    };
-
+    const payload = pendingAuthPayload;
     try {
-      const resp = await fetch('/api/auth/verify-license', {
+      if (payload?.accessToken) {
+        const saveResp = await fetch('/api/auth/save-discovery', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${payload.accessToken}`,
+          },
+          body: JSON.stringify({
+            discoverySource: selectedDiscoverySource,
+            discoveryDetail: discoveryDetailInput.trim(),
+          }),
+        });
+        const saveData = await safeReadJsonResponse<any>(
+          saveResp,
+          'Unable to save response.'
+        );
+        if (!saveResp.ok || !saveData.ok) {
+          throw new Error(saveData.error || 'Unable to save response.');
+        }
+
+        try {
+          await saveDiscoveryToSupabaseUser({
+            discoverySource: selectedDiscoverySource,
+            discoveryDetail: discoveryDetailInput.trim(),
+          });
+        } catch {
+          // Best-effort Supabase metadata sync (no-op for fallback sessions)
+        }
+      }
+
+      if (payload?.unlockedSession) {
+        onUnlockSuccess(payload.unlockedSession);
+        return;
+      }
+
+      setAuthMode('book_demo');
+      setAuthInfoMessage(
+        'Thanks for sharing! Your dashboard is currently locked — book your free demo call on Calendly below and our team will unlock your workspace.'
+      );
+    } catch (err: any) {
+      setLoginError(err?.message || 'Unable to save response.');
+    } finally {
+      setIsSavingDiscovery(false);
+    }
+  };
+
+  const handleRefreshAccessStatus = async () => {
+    if (!pendingAuthPayload?.accessToken) return;
+    setIsVerifyingLicense(true);
+    setLoginError(null);
+    try {
+      const checkResp = await fetch('/api/auth/check-email-activation', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ licenseKey: cleanKey }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pendingAuthPayload.accessToken}`,
+        },
+        body: JSON.stringify({}),
       });
-
-      const contentType = resp.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        if (isTemporaryWord) {
-          unlockStaticTemporaryWorkspace();
-          return;
-        }
-        setLoginError(
-          'This static deployment does not have a live auth server connected yet. Enter "temporary" to preview the workspace.'
-        );
-        return;
-      }
-
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) {
-        if (resp.status === 404 && isTemporaryWord) {
-          unlockStaticTemporaryWorkspace();
-          return;
-        }
-        setLoginError(
-          data.error ||
-            'Invalid key. Please check your Client License Key or Master Admin Key.'
-        );
-      } else {
+      const checkData = await safeReadJsonResponse<any>(
+        checkResp,
+        'Unable to verify account status.'
+      );
+      if (checkData.ok && checkData.activated && checkData.session) {
         onUnlockSuccess({
-          ...data.session,
-          token: data.token,
+          ...checkData.session,
+          supabaseUserId: pendingAuthPayload.userId,
+          token: checkData.token,
         });
-      }
-    } catch (err: any) {
-      if (isTemporaryWord) {
-        unlockStaticTemporaryWorkspace();
         return;
       }
-      setLoginError(err?.message || 'Unable to unlock workspace.');
+      setAuthInfoMessage(
+        'Still awaiting dashboard unlock from Admin. Once your demo call is complete, your account will be unlocked.'
+      );
+    } catch (err: any) {
+      setLoginError(err?.message || 'Unable to check account access.');
     } finally {
       setIsVerifyingLicense(false);
     }
@@ -498,49 +830,225 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     e.preventDefault();
     setLoginError(null);
     setAuthInfoMessage(null);
+    setPendingConfirmationEmail(null);
+
+    const cleanEmail = authEmailInput.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setLoginError('Please enter a valid email address.');
+      return;
+    }
+    if (authPasswordInput.length < 6) {
+      setLoginError('Password must be at least 6 characters.');
+      return;
+    }
+
     setIsVerifyingLicense(true);
 
     try {
-      if (authMode === 'supabase_signup') {
-        const result = await signUpWithSupabaseEmail(
-          authEmailInput,
-          authPasswordInput
-        );
-        if (result.user && result.session) {
-          onUnlockSuccess({
-            supabaseUserId: result.user.id,
-            role: 'CLIENT',
-            agencyName: `${brandName} Workspace`,
-            clientName: result.user.email || authEmailInput.trim(),
-            clientEmail: result.user.email || authEmailInput.trim(),
-            licenseKey: 'supabase-auth',
-            planTier: 'Growth',
-          });
-        } else {
-          setAuthInfoMessage(
-            'Account created. Check your email inbox to confirm your address, then sign in.'
-          );
-          setAuthMode('supabase_signin');
+      if (authMode === 'signup') {
+        const { data, error } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password: authPasswordInput,
+        });
+
+        if (error) {
+          setLoginError(error.message);
+          return;
         }
-      } else {
-        const result = await signInWithSupabaseEmail(
-          authEmailInput,
-          authPasswordInput
-        );
-        if (result.user) {
-          onUnlockSuccess({
-            supabaseUserId: result.user.id,
-            role: 'CLIENT',
-            agencyName: `${brandName} Workspace`,
-            clientName: result.user.email || authEmailInput.trim(),
-            clientEmail: result.user.email || authEmailInput.trim(),
-            licenseKey: 'supabase-auth',
-            planTier: 'Growth',
+
+        const derivedAgency =
+          authAgencyInput.trim() ||
+          cleanEmail.split('@')[1]?.split('.')[0] ||
+          'New Brokerage';
+        const derivedName =
+          authNameInput.trim() || cleanEmail.split('@')[0] || 'Client';
+
+        let fallbackToken = '';
+        try {
+          const regResp = await fetch('/api/auth/register-signup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: cleanEmail,
+              password: authPasswordInput,
+              agencyName: derivedAgency,
+              clientName: derivedName,
+            }),
           });
+          const regData = await safeReadJsonResponse<any>(
+            regResp,
+            'Unable to register account.'
+          );
+          if (!regResp.ok || !regData.ok) {
+            setLoginError(regData.error || 'Unable to register account.');
+            return;
+          }
+          fallbackToken = regData.fallbackToken || '';
+        } catch {
+          // Non-blocking sync
+        }
+
+        // Always keep new signups locked — never auto-sign into the dashboard on signup
+        if (data.session) {
+          await supabase.auth.signOut().catch(() => {});
+        }
+        try {
+          localStorage.removeItem('atelier_license_session_v1');
+          localStorage.removeItem('atelier_license_token_v1');
+        } catch {
+          // ignore
+        }
+
+        if (cleanEmail) {
+          setEmail((prev) => prev || cleanEmail);
+        }
+        if (derivedAgency) {
+          setAgencyName((prev) => prev || derivedAgency);
+        }
+        if (derivedName) {
+          setContactName((prev) => prev || derivedName);
+        }
+
+        // If data.session is null, don't redirect to the dashboard — show email confirmation notice
+        if (!data.session) {
+          setAuthPasswordInput('');
+          setAuthInfoMessage(
+            'Check your email and confirm your account before logging in.'
+          );
+          return;
+        }
+
+        // Even if Supabase auto-created a session on signup, keep new clients locked until demo & Admin unlock
+        await supabase.auth.signOut().catch(() => {});
+
+        setPendingAuthPayload({
+          userId: data.user?.id || '',
+          email: data.user?.email || cleanEmail,
+          agencyName: derivedAgency,
+          clientName: derivedName,
+          accessToken: fallbackToken,
+          unlockedSession: null,
+          locked: true,
+        });
+        setPendingConfirmationEmail(cleanEmail);
+        setAuthMode('book_demo');
+        setAuthInfoMessage(
+          'Check your email and confirm your account before logging in.'
+        );
+        return;
+      }
+
+      // Sign In mode: authenticate with Supabase Auth
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password: authPasswordInput,
+      });
+
+      if (error) {
+        setLoginError(error.message);
+        return;
+      }
+
+      // Only proceed / redirect when a real session exists after login
+      if (!data.session || !data.user || !data.session.access_token) {
+        setAuthInfoMessage(
+          'Check your email and confirm your account before logging in.'
+        );
+        return;
+      }
+
+      const checkResp = await fetch('/api/auth/check-email-activation', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${data.session.access_token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const checkData = await safeReadJsonResponse<any>(
+        checkResp,
+        'Unable to verify account status.'
+      );
+      if (!checkResp.ok || !checkData.ok) {
+        setLoginError(checkData.error || 'Unable to verify your account status.');
+        return;
+      }
+
+      // Admin goes straight into Control Center
+      if (
+        (checkData.isAdmin || checkData.session?.role === 'ADMIN') &&
+        checkData.activated &&
+        checkData.session
+      ) {
+        onUnlockSuccess({
+          ...checkData.session,
+          supabaseUserId: data.user.id,
+          token: checkData.token,
+        });
+        if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+          window.history.pushState({}, '', '/');
+        }
+        return;
+      }
+
+      const unlockedSession: ActiveLicenseSession | null =
+        checkData.ok && checkData.activated && checkData.session
+          ? {
+              ...checkData.session,
+              supabaseUserId: data.user.id,
+              token: checkData.token,
+            }
+          : null;
+
+      if (!unlockedSession) {
+        try {
+          localStorage.removeItem('atelier_license_session_v1');
+          localStorage.removeItem('atelier_license_token_v1');
+        } catch {
+          // ignore
         }
       }
+
+      if (cleanEmail) {
+        setEmail((prev) => prev || cleanEmail);
+      }
+
+      setPendingAuthPayload({
+        userId: data.user.id,
+        email: data.user.email || cleanEmail,
+        agencyName: checkData.agencyName || checkData.session?.agencyName || '',
+        clientName: checkData.clientName || checkData.session?.clientName || '',
+        accessToken: data.session.access_token,
+        unlockedSession,
+        locked: !unlockedSession,
+      });
+
+      // Ask "How did you find us?" if the client has not answered yet
+      if (!checkData.discoverySource) {
+        setSelectedDiscoverySource('');
+        setDiscoveryDetailInput('');
+        setAuthMode('discovery_survey');
+        return;
+      }
+
+      // Only unlocked clients can enter the dashboard ("/")
+      if (unlockedSession) {
+        onUnlockSuccess(unlockedSession);
+        if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+          window.history.pushState({}, '', '/');
+        }
+        return;
+      }
+
+      // Email is confirmed, but dashboard is still locked pending demo & Admin unlock
+      setAuthMode('book_demo');
+      setAuthInfoMessage(
+        checkData.error ||
+          'Your email is confirmed, and your dashboard is currently locked. Book your free demo call on Calendly below and our team will unlock your workspace.'
+      );
     } catch (err: any) {
-      setLoginError(err?.message || 'Unable to sign in with Supabase.');
+      setLoginError(err?.message || 'Unable to authenticate with Supabase.');
     } finally {
       setIsVerifyingLicense(false);
     }
@@ -608,6 +1116,11 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       const data = await resp.json();
       if (resp.ok && data.ok) {
         setBookedCallConfirmed(data.slotLabel);
+        triggerThankYouPage({
+          email: email.trim() || undefined,
+          slotLabel: data.slotLabel,
+          source: 'strategy_call',
+        });
       }
     } finally {
       setIsBookingCall(false);
@@ -620,6 +1133,79 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   const hasRealCalendlyUrl =
     Boolean(enquirySuccess?.calendlyUrl || calendlyUrl) &&
     (enquirySuccess?.calendlyUrl || calendlyUrl) !== 'https://calendly.com';
+
+  if (showThankYouPage) {
+    return (
+      <div className="min-h-screen bg-[#FAF9F7] text-zinc-900 antialiased flex flex-col">
+        <header className="border-b border-zinc-200/80 bg-[#FAF9F7]/90 backdrop-blur-md">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={returnToWebsite}
+              className="flex items-center gap-2.5 cursor-pointer"
+            >
+              <span className="w-8 h-8 rounded-lg bg-zinc-950 text-white flex items-center justify-center font-serif font-semibold text-sm">
+                EF
+              </span>
+              <span className="font-serif text-xl font-semibold tracking-tight text-zinc-950">
+                {brandName}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={returnToWebsite}
+              className="text-xs font-medium text-zinc-700 hover:text-zinc-950 cursor-pointer"
+            >
+              Back to Website →
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-lg w-full rounded-2xl bg-white border border-zinc-200 shadow-xl p-8 text-center space-y-6">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-7 h-7" />
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-700">
+                Meeting Confirmed
+              </div>
+              <h1 className="font-serif text-2xl sm:text-3xl font-semibold text-zinc-950 tracking-tight">
+                Thank You for Scheduling Your Demo!
+              </h1>
+              <p className="text-sm text-zinc-600 leading-relaxed">
+                {thankYouDetails?.slotLabel
+                  ? `Your onboarding call is booked for ${thankYouDetails.slotLabel}. `
+                  : 'Your meeting is confirmed on our calendar. '}
+                {thankYouDetails?.email
+                  ? `We sent the calendar invitation to ${thankYouDetails.email}. `
+                  : 'A calendar invitation has been sent to your email. '}
+                Once our walkthrough wraps up, our team will unlock your brokerage dashboard.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-xs text-zinc-600">
+              Redirecting you back to the website in{' '}
+              <span className="font-semibold text-zinc-950">
+                {redirectCountdown}s
+              </span>
+              ...
+            </div>
+
+            <button
+              type="button"
+              onClick={returnToWebsite}
+              className="w-full py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white font-medium text-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+            >
+              <span>Return to Website Now</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF9F7] text-zinc-900 antialiased selection:bg-zinc-900 selection:text-white">
@@ -672,12 +1258,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           <button
             onClick={() => {
               setLoginError(null);
+              setAuthInfoMessage(null);
+              setAuthMode('signin');
               setShowLicenseModal(true);
             }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <KeyRound className="w-3.5 h-3.5 text-zinc-300" />
-            <span>Portal Sign In</span>
+            <Lock className="w-3.5 h-3.5 text-zinc-300" />
+            <span>Sign In</span>
           </button>
         </div>
       </header>
@@ -1586,13 +2174,13 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500 mb-2">
-                  Brokerage Licensing Plans
+                  Brokerage Plans
                 </p>
                 <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-zinc-950 tracking-tight text-balance">
-                  Private License Keys Tailored to Your Team Size
+                  Dedicated Workspaces Tailored to Your Team Size
                 </h2>
                 <p className="text-sm text-zinc-600 mt-2 max-w-2xl">
-                  One license per brokerage—no per-agent login fees. Every plan
+                  One workspace per brokerage—no per-agent login fees. Every plan
                   includes isolated data storage and guided onboarding.
                 </p>
               </div>
@@ -1815,11 +2403,11 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 03 · Go Live
               </div>
               <h3 className="font-serif text-xl font-semibold text-zinc-950">
-                Private License Key Delivery
+                Instant Dashboard Unlock
               </h3>
               <p className="text-xs sm:text-sm text-zinc-600 leading-relaxed">
-                Receive your dedicated License Key and sign in directly to launch
-                24/7 automated lead qualification and tour booking.
+                Right after your free demo call, we unlock your brokerage account
+                so you can sign in with email &amp; password and launch 24/7.
               </p>
             </div>
           </div>
@@ -1872,14 +2460,14 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
           <div className="rounded-2xl bg-[#FAF9F7] border border-zinc-200/90 p-8 sm:p-12">
             <div className="max-w-2xl mb-8">
               <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-emerald-700 mb-2">
-                Get Your Brokerage License Key
+                Book Your Free Live Demo
               </p>
               <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-zinc-950 tracking-tight text-balance">
                 Request Deployment &amp; Schedule Onboarding
               </h2>
               <p className="text-sm text-zinc-600 mt-2">
-                Submit your agency details to receive your walkthrough call and
-                dedicated License Key.
+                Submit your agency details to schedule your free demo call and
+                unlock your brokerage workspace.
               </p>
             </div>
 
@@ -2053,7 +2641,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   <span>
                     {isSubmittingEnquiry
                       ? 'Submitting Your Brokerage Enquiry...'
-                      : `Request ${selectedPlan} License & Book Onboarding Call`}
+                      : `Request ${selectedPlan} Plan & Book Free Demo`}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
@@ -2072,8 +2660,8 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       {enquirySuccess.emailAlertStatus
                         ? ` (${enquirySuccess.emailAlertStatus})`
                         : ''}
-                      . Pick your preferred Onboarding Call Date &amp; Time
-                      below so we can issue your License Key:
+                      . Pick your preferred Free Demo Call Date &amp; Time below
+                      so our team can unlock your dashboard:
                     </p>
                   </div>
                 </div>
@@ -2147,7 +2735,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   {cleanWaDigits ? (
                     <a
                       href={`https://wa.me/${cleanWaDigits}?text=${encodeURIComponent(
-                        `Hi! I just submitted an enquiry for ${agencyName || 'our brokerage'} (${selectedPlan} ${billingCycle}, ${contactName}, ${phone}) and would like to schedule our onboarding call & get our License Key.`
+                        `Hi! I just submitted an enquiry for ${agencyName || 'our brokerage'} (${selectedPlan} ${billingCycle}, ${contactName}, ${phone}) and would like to book our free demo call.`
                       )}`}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -2163,9 +2751,9 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                         enquirySuccess.notificationEmail ||
                         'khushi4762@gmail.com'
                       }?subject=${encodeURIComponent(
-                        `${selectedPlan} License & Onboarding Request — ${agencyName || contactName}`
+                        `${selectedPlan} Demo & Onboarding Request — ${agencyName || contactName}`
                       )}&body=${encodeURIComponent(
-                        `Hi,\n\nI just submitted an enquiry for ${agencyName} (${selectedPlan} ${billingCycle}, ${contactName}, Phone: ${phone}). Let's connect for our onboarding call.`
+                        `Hi,\n\nI just submitted an enquiry for ${agencyName} (${selectedPlan} ${billingCycle}, ${contactName}, Phone: ${phone}). Let's connect for our free demo call.`
                       )}`}
                       className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs transition shadow-xs"
                     >
@@ -2187,17 +2775,22 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                       className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition shadow-xs"
                     >
                       <Calendar className="w-4 h-4" />
-                      <span>Open External Calendar Link</span>
+                      <span>Book on Calendly</span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   )}
 
                   <button
-                    onClick={() => setShowLicenseModal(true)}
+                    onClick={() => {
+                      setLoginError(null);
+                      setAuthInfoMessage(null);
+                      setAuthMode('signup');
+                      setShowLicenseModal(true);
+                    }}
                     className="inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs transition cursor-pointer"
                   >
-                    <KeyRound className="w-3.5 h-3.5 text-slate-600" />
-                    <span>Already Have a Key? Sign In</span>
+                    <Lock className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Create Account &amp; Book Demo</span>
                   </button>
                 </div>
               </div>
@@ -2241,225 +2834,524 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             <button
               onClick={() => {
                 setLoginError(null);
+                setAuthInfoMessage(null);
+                setAuthMode('signin');
                 setShowLicenseModal(true);
               }}
               className="text-zinc-900 font-medium hover:underline underline-offset-4 cursor-pointer inline-flex items-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5 text-zinc-500" />
-              <span>Portal &amp; Admin Sign In</span>
+              <span>Workspace Sign In</span>
             </button>
           </div>
         </div>
       </footer>
 
-      {/* Key-Only License & Admin Sign-In Modal */}
-      {showLicenseModal && (
-        <div className="fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-zinc-200 shadow-2xl overflow-hidden">
-            <div className="px-6 py-5 border-b border-zinc-100 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-zinc-950 text-white flex items-center justify-center">
-                  <KeyRound className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-zinc-950 leading-tight">
-                    Workspace &amp; Admin Sign In
-                  </h3>
-                  <p className="text-[11px] text-zinc-500">
-                    Access Key Authentication Only
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowLicenseModal(false)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* Auth Modal: Sign In, Post-Signin Discovery Survey, Sign Up & Book Free Demo (Calendly) */}
+      {showLicenseModal && (() => {
+        const rawCal = (calendlyUrl || '').trim();
+        let calendlyEmbedUrl = '';
+        if (rawCal && rawCal !== 'https://calendly.com') {
+          try {
+            const parsed = new URL(
+              rawCal.startsWith('http') ? rawCal : `https://${rawCal}`
+            );
+            parsed.searchParams.set('hide_gdpr_banner', '1');
+            parsed.searchParams.set('embed_type', 'Inline');
+            if (typeof window !== 'undefined' && window.location.hostname) {
+              parsed.searchParams.set('embed_domain', window.location.hostname);
+            }
+            if (pendingAuthPayload?.email || authEmailInput) {
+              parsed.searchParams.set(
+                'email',
+                (pendingAuthPayload?.email || authEmailInput).trim()
+              );
+            }
+            if (pendingAuthPayload?.clientName || authNameInput) {
+              parsed.searchParams.set(
+                'name',
+                (pendingAuthPayload?.clientName || authNameInput).trim()
+              );
+            }
+            calendlyEmbedUrl = parsed.toString();
+          } catch {
+            calendlyEmbedUrl = '';
+          }
+        }
 
-              <div className="px-6 pt-4 flex gap-2 border-b border-zinc-100 bg-[#FAF9F7]">
+        const isWideModal =
+          authMode === 'book_demo' || authMode === 'discovery_survey';
+
+        return (
+          <div className="fixed inset-0 z-50 bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <div
+              className={`w-full ${
+                isWideModal ? 'max-w-2xl' : 'max-w-md'
+              } rounded-2xl bg-white border border-zinc-200 shadow-2xl overflow-hidden my-auto`}
+            >
+              <div className="px-6 py-5 border-b border-zinc-100 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-zinc-950 text-white flex items-center justify-center shrink-0">
+                    {authMode === 'book_demo' ? (
+                      <Calendar className="w-4 h-4" />
+                    ) : authMode === 'discovery_survey' ? (
+                      <Compass className="w-4 h-4" />
+                    ) : (
+                      <Lock className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="text-base font-semibold text-zinc-950 leading-tight">
+                      {authMode === 'book_demo'
+                        ? 'Book Your Free Live Demo Call'
+                        : authMode === 'discovery_survey'
+                        ? 'Quick Question Before You Enter'
+                        : authMode === 'signup'
+                        ? 'Create Brokerage Account'
+                        : 'Sign In to Workspace'}
+                    </h3>
+                    <p className="text-[11px] text-zinc-500">
+                      {authMode === 'book_demo'
+                        ? 'Schedule on Calendly — your dashboard unlocks right after our walkthrough'
+                        : authMode === 'discovery_survey'
+                        ? 'How did you hear about us?'
+                        : authMode === 'signup'
+                        ? 'Create your brokerage account'
+                        : 'Sign in with your email and password'}
+                    </p>
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
-                    setAuthMode('license');
-                    setLoginError(null);
-                    setAuthInfoMessage(null);
+                    setShowLicenseModal(false);
+                    if (
+                      typeof window !== 'undefined' &&
+                      (window.location.pathname === '/login' ||
+                        window.location.pathname === '/signup')
+                    ) {
+                      window.history.pushState({}, '', '/');
+                    }
                   }}
-                  className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
-                    authMode === 'license'
-                      ? 'border-zinc-950 text-zinc-950'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-900'
-                  }`}
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
                 >
-                  License Key
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode('supabase_signin');
-                    setLoginError(null);
-                    setAuthInfoMessage(null);
-                  }}
-                  className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
-                    authMode === 'supabase_signin' || authMode === 'supabase_signup'
-                      ? 'border-zinc-950 text-zinc-950'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-900'
-                  }`}
-                >
-                  Email Account
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-            {authMode === 'license' ? (
-            <form onSubmit={handleVerifyLicense} className="p-6 space-y-4">
-              {loginError && (
-                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>{loginError}</span>
-                </div>
-              )}
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-zinc-700">
-                    License Key or Master Admin Key
-                  </label>
+              {(authMode === 'signin' || authMode === 'signup') && (
+                <div className="px-6 pt-4 flex gap-2 border-b border-zinc-100 bg-[#FAF9F7]">
                   <button
                     type="button"
-                    onClick={() => setShowKeyText((prev) => !prev)}
-                    className="text-[11px] font-medium text-zinc-500 hover:text-zinc-950 cursor-pointer"
+                    onClick={() => {
+                      setAuthMode('signin');
+                      setLoginError(null);
+                      setAuthInfoMessage(null);
+                    }}
+                    className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+                      authMode === 'signin'
+                        ? 'border-zinc-950 text-zinc-950'
+                        : 'border-transparent text-zinc-500 hover:text-zinc-900'
+                    }`}
                   >
-                    {showKeyText ? 'Hide Key' : 'Show Key'}
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('signup');
+                      setLoginError(null);
+                      setAuthInfoMessage(null);
+                    }}
+                    className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+                      authMode === 'signup'
+                        ? 'border-zinc-950 text-zinc-950'
+                        : 'border-transparent text-zinc-500 hover:text-zinc-900'
+                    }`}
+                  >
+                    Sign Up
                   </button>
                 </div>
-                <input
-                  type={showKeyText ? 'text' : 'password'}
-                  required
-                  autoFocus
-                  value={licenseKeyInput}
-                  onChange={(e) => setLicenseKeyInput(e.target.value)}
-                  placeholder="Enter License Key or Master Admin Key"
-                  autoComplete="off"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 font-mono text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={isVerifyingLicense}
-                className="w-full py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white font-medium text-xs transition-colors cursor-pointer"
-              >
-                {isVerifyingLicense
-                  ? 'Verifying Key...'
-                  : 'Unlock Workspace'}
-              </button>
-
-              <p className="text-[11px] text-zinc-500 leading-relaxed">
-                Enter your brokerage Client License Key to open your private CRM
-                workspace, or enter the Master Admin Key to access the Admin
-                Control Center.
-              </p>
-
-              <div className="pt-3 border-t border-zinc-100 text-[11px] text-zinc-500 leading-relaxed flex items-center justify-between">
-                <span>Need a Brokerage License Key?</span>
-                <a
-                  href="#send-enquiry"
-                  onClick={() => setShowLicenseModal(false)}
-                  className="font-medium text-zinc-950 hover:underline underline-offset-4"
-                >
-                  Book Onboarding Call →
-                </a>
-              </div>
-            </form>
-            ) : (
-            <form onSubmit={handleSupabaseEmailAuth} className="p-6 space-y-4">
-              {loginError && (
-                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>{loginError}</span>
-                </div>
               )}
 
-              {authInfoMessage && (
-                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                  <span>{authInfoMessage}</span>
+              {authMode === 'discovery_survey' ? (
+                <form onSubmit={handleDiscoverySubmit} className="p-6 space-y-5">
+                  {loginError && (
+                    <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{loginError}</span>
+                    </div>
+                  )}
+
+                  <div>
+                    <div className="text-sm font-semibold text-zinc-950">
+                      How did you find {brandName}?
+                    </div>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Pick one option below so we can tailor your brokerage onboarding experience.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {DISCOVERY_SOURCE_OPTIONS.map((opt) => {
+                      const active = selectedDiscoverySource === opt.id;
+                      const IconComponent = opt.id.includes('LLM')
+                        ? Sparkles
+                        : opt.id === 'Instagram'
+                        ? Share2
+                        : opt.id.includes('Ad')
+                        ? Megaphone
+                        : opt.id.includes('Google')
+                        ? Search
+                        : opt.id === 'YouTube'
+                        ? Play
+                        : opt.id === 'LinkedIn'
+                        ? Globe
+                        : opt.id.includes('Referral')
+                        ? Users
+                        : Compass;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedDiscoverySource(opt.id);
+                            setLoginError(null);
+                          }}
+                          className={`text-left p-3 rounded-xl border transition-all cursor-pointer flex items-start gap-3 ${
+                            active
+                              ? 'border-zinc-950 bg-zinc-950 text-white shadow-sm'
+                              : 'border-zinc-200 bg-[#FAF9F7] hover:border-zinc-400 text-zinc-900'
+                          }`}
+                        >
+                          <div
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                              active
+                                ? 'bg-white/15 text-white'
+                                : 'bg-white border border-zinc-200 text-zinc-700'
+                            }`}
+                          >
+                            <IconComponent className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold leading-tight">
+                              {opt.label}
+                            </div>
+                            <div
+                              className={`text-[11px] mt-0.5 leading-snug ${
+                                active ? 'text-zinc-300' : 'text-zinc-500'
+                              }`}
+                            >
+                              {opt.hint}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                      Anything else you want to share? (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={discoveryDetailInput}
+                      onChange={(e) => setDiscoveryDetailInput(e.target.value)}
+                      placeholder="e.g., Found via ChatGPT, Instagram Reel, friend..."
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-xs text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSavingDiscovery || !selectedDiscoverySource}
+                    className="w-full py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white font-medium text-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <span>
+                      {isSavingDiscovery
+                        ? 'Saving...'
+                        : pendingAuthPayload?.unlockedSession
+                        ? 'Continue to Dashboard'
+                        : 'Continue'}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              ) : authMode === 'book_demo' ? (
+                <div className="p-6 space-y-4">
+                  {loginError && (
+                    <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{loginError}</span>
+                    </div>
+                  )}
+
+                  {pendingConfirmationEmail && (
+                    <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5">
+                      <Mail className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-semibold text-emerald-950">
+                          Check your inbox for email confirmation
+                        </div>
+                        <p className="text-[11px] text-emerald-900 leading-relaxed">
+                          We sent a confirmation link to{' '}
+                          <span className="font-semibold">
+                            {pendingConfirmationEmail}
+                          </span>
+                          . Please click the link in your email to verify your address before signing in.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="p-4 rounded-xl bg-amber-50/90 border border-amber-200 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-semibold text-amber-950">
+                          Dashboard Locked — Book Your Free Live Demo
+                        </div>
+                        <p className="text-[11px] text-amber-900 leading-relaxed">
+                          {authInfoMessage ||
+                            `Your account${
+                              pendingAuthPayload?.email
+                                ? ` (${pendingAuthPayload.email})`
+                                : ''
+                            } stays locked until you book a free demo call. Right after our call, our team unlocks your dashboard in 1 click.`}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {calendlyEmbedUrl ? (
+                    <div className="space-y-3">
+                      <div className="rounded-xl border border-zinc-200 overflow-hidden bg-[#FAF9F7]">
+                        <iframe
+                          src={calendlyEmbedUrl}
+                          title="Book a Free Demo Call on Calendly"
+                          className="w-full h-[460px] border-0 bg-white"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <a
+                          href={calendlyEmbedUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700 hover:text-zinc-950 underline underline-offset-4"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open Calendly in New Tab</span>
+                        </a>
+                        {pendingAuthPayload?.accessToken && (
+                          <button
+                            type="button"
+                            onClick={handleRefreshAccessStatus}
+                            disabled={isVerifyingLicense}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {isVerifyingLicense
+                                ? 'Checking...'
+                                : 'Already Unlocked? Check Access'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-5 rounded-xl bg-[#FAF9F7] border border-zinc-200 space-y-4">
+                      <div className="space-y-1">
+                        <div className="text-sm font-semibold text-zinc-950">
+                          Schedule Your Free Brokerage Demo Call
+                        </div>
+                        <p className="text-xs text-zinc-600 leading-relaxed">
+                          Pick a convenient onboarding call slot on our booking
+                          calendar or message us directly so we can walk you through
+                          the platform and unlock your dashboard.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLicenseModal(false);
+                            const el = document.getElementById('send-enquiry');
+                            if (el) {
+                              el.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'start',
+                              });
+                            }
+                          }}
+                          className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-medium transition-colors cursor-pointer"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          <span>Pick Date &amp; Time for Free Demo</span>
+                        </button>
+
+                        {cleanWaDigits && (
+                          <a
+                            href={`https://wa.me/${cleanWaDigits}?text=${encodeURIComponent(
+                              `Hi, I just signed up with ${
+                                pendingAuthPayload?.email || authEmailInput
+                              } and would like to book my free demo call.`
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </a>
+                        )}
+
+                        {pendingAuthPayload?.accessToken && (
+                          <button
+                            type="button"
+                            onClick={handleRefreshAccessStatus}
+                            disabled={isVerifyingLicense}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-900 text-xs font-medium transition-colors cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>
+                              {isVerifyingLicense ? 'Checking...' : 'Check Access'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-zinc-100 text-[11px] text-zinc-500 flex items-center justify-between">
+                    <span>Already unlocked or different email?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingAuthPayload(null);
+                        setLoginError(null);
+                        setAuthInfoMessage(null);
+                        setAuthMode('signin');
+                      }}
+                      className="font-medium text-zinc-950 hover:underline underline-offset-4 cursor-pointer"
+                    >
+                      Back to Sign In →
+                    </button>
+                  </div>
                 </div>
+              ) : (
+                <form onSubmit={handleSupabaseEmailAuth} className="p-6 space-y-4">
+                  {authInfoMessage && (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      <span>{authInfoMessage}</span>
+                    </div>
+                  )}
+
+                  {authMode === 'signup' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                          Your Name
+                        </label>
+                        <input
+                          type="text"
+                          value={authNameInput}
+                          onChange={(e) => setAuthNameInput(e.target.value)}
+                          placeholder="Alex Rivera"
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                          Brokerage Name
+                        </label>
+                        <input
+                          type="text"
+                          value={authAgencyInput}
+                          onChange={(e) => setAuthAgencyInput(e.target.value)}
+                          placeholder="Apex Realty"
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                      Email Address
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      autoFocus
+                      value={authEmailInput}
+                      onChange={(e) => setAuthEmailInput(e.target.value)}
+                      placeholder="you@brokerage.com"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1.5">
+                      Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={authPasswordInput}
+                      onChange={(e) => setAuthPasswordInput(e.target.value)}
+                      placeholder="Minimum 6 characters"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isVerifyingLicense}
+                    className="w-full py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white font-medium text-xs transition-colors cursor-pointer"
+                  >
+                    {isVerifyingLicense
+                      ? 'Please wait...'
+                      : authMode === 'signup'
+                      ? 'Create Account'
+                      : 'Sign In'}
+                  </button>
+
+                  {loginError && (
+                    <p className="text-xs text-rose-600 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{loginError}</span>
+                    </p>
+                  )}
+
+                  <div className="pt-3 border-t border-zinc-100 text-[11px] text-zinc-500 flex items-center justify-between">
+                    <span>
+                      {authMode === 'signup'
+                        ? 'Already have an account?'
+                        : 'New to Estate Flow Ai?'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode(authMode === 'signup' ? 'signin' : 'signup');
+                        setLoginError(null);
+                        setAuthInfoMessage(null);
+                      }}
+                      className="font-medium text-zinc-950 hover:underline underline-offset-4 cursor-pointer"
+                    >
+                      {authMode === 'signup' ? 'Sign In →' : 'Sign Up →'}
+                    </button>
+                  </div>
+                </form>
               )}
-
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  autoFocus
-                  value={authEmailInput}
-                  onChange={(e) => setAuthEmailInput(e.target.value)}
-                  placeholder="you@brokerage.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={authPasswordInput}
-                  onChange={(e) => setAuthPasswordInput(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF9F7] border border-zinc-200 text-sm text-zinc-950 focus:border-zinc-900 focus:bg-white focus:outline-none transition-colors"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={isVerifyingLicense}
-                className="w-full py-3 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white font-medium text-xs transition-colors cursor-pointer"
-              >
-                {isVerifyingLicense
-                  ? 'Please wait...'
-                  : authMode === 'supabase_signup'
-                  ? 'Create Supabase Account'
-                  : 'Sign In to Workspace'}
-              </button>
-
-              <div className="pt-3 border-t border-zinc-100 text-[11px] text-zinc-500 flex items-center justify-between">
-                <span>
-                  {authMode === 'supabase_signup'
-                    ? 'Already have an account?'
-                    : 'New to this workspace?'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthMode(
-                      authMode === 'supabase_signup'
-                        ? 'supabase_signin'
-                        : 'supabase_signup'
-                    );
-                    setLoginError(null);
-                    setAuthInfoMessage(null);
-                  }}
-                  className="font-medium text-zinc-950 hover:underline underline-offset-4 cursor-pointer"
-                >
-                  {authMode === 'supabase_signup'
-                    ? 'Sign In →'
-                    : 'Create Account →'}
-                </button>
-              </div>
-            </form>
-            )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

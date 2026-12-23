@@ -216,6 +216,38 @@ function getTenantSessionHeaders(): Record<string, string> {
   return token ? { 'X-Tenant-Session': token } : {};
 }
 
+function safeSetLocalStorage(key: string, value: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isOversizedDataUrl(val: unknown): boolean {
+  return typeof val === 'string' && val.startsWith('data:') && val.length > 50_000;
+}
+
+function sanitizePropertiesForLocalCache(items: any[]): any[] {
+  return items.map((p) => {
+    const cleanImages = Array.isArray(p?.images)
+      ? p.images.filter((img: unknown) => !isOversizedDataUrl(img))
+      : [];
+    const cleanImage = isOversizedDataUrl(p?.image)
+      ? cleanImages[0] || ''
+      : p?.image || '';
+    const cleanVideo = isOversizedDataUrl(p?.video) ? '' : p?.video || '';
+    return {
+      ...p,
+      image: cleanImage,
+      images: cleanImages,
+      video: cleanVideo,
+    };
+  });
+}
+
 type MainTab =
   | 'chat'
   | 'properties'
@@ -299,8 +331,24 @@ export function App() {
   const selectAllLeadsCheckboxRef = useRef<HTMLInputElement | null>(null);
 
   // B2B License Lock & Public Landing Page State
+  const isReturningFromEmailVerification =
+    typeof window !== 'undefined' &&
+    (/type=(signup|email|magiclink)/i.test(
+      window.location.search + window.location.hash
+    ) ||
+      /[?&]code=/.test(window.location.search));
+
   const [licenseSession, setLicenseSession] =
     useState<ActiveLicenseSession | null>(() => {
+      if (isReturningFromEmailVerification) {
+        try {
+          localStorage.removeItem('atelier_license_session_v1');
+          localStorage.removeItem('atelier_license_token_v1');
+        } catch {
+          // ignore
+        }
+        return null;
+      }
       const saved = localStorage.getItem('atelier_license_session_v1');
       if (saved) {
         try {
@@ -312,7 +360,9 @@ export function App() {
       return null;
     });
   const [showPublicLandingPage, setShowPublicLandingPage] = useState<boolean>(
-    () => !Boolean(localStorage.getItem('atelier_license_session_v1'))
+    () =>
+      isReturningFromEmailVerification ||
+      !Boolean(localStorage.getItem('atelier_license_session_v1'))
   );
   const [adminPortalSubTab, setAdminPortalSubTab] = useState<
     'licenses' | 'enquiries' | 'settings'
@@ -328,7 +378,7 @@ export function App() {
     brandName: 'Estate Flow Ai',
     tagline: 'Real Estate AI Workforce & CRM',
     whatsappNumber: '',
-    calendlyUrl: '',
+    calendlyUrl: 'https://calendly.com/4762mayankjaiswal/30min',
     notificationEmail: 'khushi4762@gmail.com',
     backendUrl: typeof window !== 'undefined' ? window.location.origin : '',
   });
@@ -395,42 +445,110 @@ export function App() {
       .catch(() => {});
   }, [showPublicLandingPage]);
 
+  // Protect private dashboard & private routes with supabase.auth.getSession() — if no session, redirect to /login
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const pathname = window.location.pathname.toLowerCase();
+    const isExplicitPrivatePath = [
+      '/dashboard',
+      '/app',
+      '/portal',
+      '/admin',
+      '/workspace',
+      '/crm',
+    ].some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+    const isViewingPrivateDashboard = !showPublicLandingPage || Boolean(licenseSession);
+
+    if (!isViewingPrivateDashboard && !isExplicitPrivatePath) return;
+
+    let active = true;
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!active) return;
+        if (!data?.session) {
+          setLicenseSession(null);
+          setSupabaseUserId(null);
+          try {
+            localStorage.removeItem('atelier_license_session_v1');
+            localStorage.removeItem('atelier_license_token_v1');
+          } catch {
+            // ignore
+          }
+          setShowPublicLandingPage(true);
+          if (window.location.pathname !== '/login') {
+            window.history.pushState({}, '', '/login');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setLicenseSession(null);
+        setShowPublicLandingPage(true);
+        if (window.location.pathname !== '/login') {
+          window.history.pushState({}, '', '/login');
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [showPublicLandingPage, licenseSession]);
+
   useEffect(() => {
     if (!licenseSession?.token) return;
-    fetch('/api/auth/verify-session', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: licenseSession.token }),
-    })
-      .then(async (r) => {
-        if (r.status === 401 || r.status === 403) {
-          setLicenseSession(null);
-          localStorage.removeItem('atelier_license_session_v1');
-          localStorage.removeItem('atelier_license_token_v1');
-          setShowPublicLandingPage(true);
-          return null;
-        }
-        return r.json();
+    let active = true;
+
+    const verifyCurrentSession = () => {
+      fetch('/api/auth/verify-session', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: licenseSession.token }),
       })
-      .then((data) => {
-        if (data?.ok && data?.session) {
-          setLicenseSession((prev) => {
-            if (!prev) return prev;
-            const merged: ActiveLicenseSession = {
-              ...prev,
-              ...data.session,
-              token: prev.token,
-            };
-            localStorage.setItem(
-              'atelier_license_session_v1',
-              JSON.stringify(merged)
-            );
-            return merged;
-          });
-        }
-      })
-      .catch(() => {});
+        .then(async (r) => {
+          if (!active) return null;
+          if (r.status === 401 || r.status === 403) {
+            setLicenseSession(null);
+            localStorage.removeItem('atelier_license_session_v1');
+            localStorage.removeItem('atelier_license_token_v1');
+            setShowPublicLandingPage(true);
+            return null;
+          }
+          return r.json();
+        })
+        .then((data) => {
+          if (!active) return;
+          if (data?.ok && data?.session) {
+            setLicenseSession((prev) => {
+              if (!prev) return prev;
+              const merged: ActiveLicenseSession = {
+                ...prev,
+                ...data.session,
+                token: prev.token,
+              };
+              safeSetLocalStorage(
+                'atelier_license_session_v1',
+                JSON.stringify(merged)
+              );
+              return merged;
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    verifyCurrentSession();
+    const onFocus = () => verifyCurrentSession();
+    window.addEventListener('focus', onFocus);
+    const intervalId = window.setInterval(verifyCurrentSession, 30000);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(intervalId);
+    };
   }, [licenseSession?.token]);
 
   useEffect(() => {
@@ -814,8 +932,18 @@ export function App() {
     });
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       setSupabaseUserId(session?.user?.id || null);
+      if (event === 'SIGNED_OUT' && !session) {
+        setLicenseSession(null);
+        try {
+          localStorage.removeItem('atelier_license_session_v1');
+          localStorage.removeItem('atelier_license_token_v1');
+        } catch {
+          // ignore
+        }
+        setShowPublicLandingPage(true);
+      }
     });
     return () => subscription.unsubscribe();
   }, []);
@@ -982,15 +1110,18 @@ export function App() {
   // Persist changes to localStorage AND sync to Node/Express Backend (/api/brokerage/workspace)
   useEffect(() => {
     if (supabaseUserId) return;
-    localStorage.setItem('atelier_employees_v5', JSON.stringify(employees));
-    localStorage.setItem('atelier_properties_v5', JSON.stringify(properties));
-    localStorage.setItem('atelier_leads_v5', JSON.stringify(leads));
-    localStorage.setItem(
+    safeSetLocalStorage('atelier_employees_v5', JSON.stringify(employees));
+    safeSetLocalStorage(
+      'atelier_properties_v5',
+      JSON.stringify(sanitizePropertiesForLocalCache(properties))
+    );
+    safeSetLocalStorage('atelier_leads_v5', JSON.stringify(leads));
+    safeSetLocalStorage(
       'atelier_human_agents_v9',
       JSON.stringify(humanAgents)
     );
-    localStorage.setItem('atelier_reminders_v8', JSON.stringify(reminders));
-    localStorage.setItem(
+    safeSetLocalStorage('atelier_reminders_v8', JSON.stringify(reminders));
+    safeSetLocalStorage(
       'atelier_scheduled_meetings_v10',
       JSON.stringify(scheduledMeetings)
     );
@@ -1023,15 +1154,21 @@ export function App() {
   ]);
 
   useEffect(() => {
-    localStorage.setItem('atelier_tools_v10_strict', JSON.stringify(tools));
+    safeSetLocalStorage('atelier_tools_v10_strict', JSON.stringify(tools));
   }, [tools]);
 
   useEffect(() => {
-    localStorage.setItem('atelier_bot_logs_v9', JSON.stringify(botLogs));
+    const ok = safeSetLocalStorage('atelier_bot_logs_v9', JSON.stringify(botLogs));
+    if (!ok && Array.isArray(botLogs) && botLogs.length > 50) {
+      safeSetLocalStorage(
+        'atelier_bot_logs_v9',
+        JSON.stringify(botLogs.slice(0, 50))
+      );
+    }
   }, [botLogs]);
 
   useEffect(() => {
-    localStorage.setItem('atelier_chats_v5', JSON.stringify(chatHistories));
+    safeSetLocalStorage('atelier_chats_v5', JSON.stringify(chatHistories));
   }, [chatHistories]);
 
   // Background Poller: Sync Per-Tenant Inbound Leads (Website, Zorcha Instagram, Meta, WhatsApp)
@@ -1628,7 +1765,7 @@ export function App() {
   // Save BYOK LLM Provider, Model, API Key & Custom Base URL
   const handleUpdateLlmSettings = async (nextSettings: LlmProviderSettings) => {
     setLlmSettings(nextSettings);
-    localStorage.setItem('atelier_byok_llm_v7', JSON.stringify(nextSettings));
+    safeSetLocalStorage('atelier_byok_llm_v7', JSON.stringify(nextSettings));
     const trimmedKey = (nextSettings.apiKey || '').trim();
     const resp = await fetch('/api/vault/save', {
       method: 'POST',
@@ -4669,11 +4806,18 @@ export function App() {
     if (session.supabaseUserId) {
       setSupabaseUserId(session.supabaseUserId);
     }
-    localStorage.setItem('atelier_license_session_v1', JSON.stringify(session));
+    safeSetLocalStorage('atelier_license_session_v1', JSON.stringify(session));
     if (session.token) {
-      localStorage.setItem('atelier_license_token_v1', session.token);
+      safeSetLocalStorage('atelier_license_token_v1', session.token);
     }
     setShowPublicLandingPage(false);
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/login' ||
+        window.location.pathname === '/signup')
+    ) {
+      window.history.pushState({}, '', '/');
+    }
     if (session.role === 'ADMIN') {
       setAdminPortalSubTab('licenses');
       setActiveTab('b2b_portal');

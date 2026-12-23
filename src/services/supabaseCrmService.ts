@@ -43,6 +43,21 @@ export async function signOutSupabase() {
   await supabase.auth.signOut();
 }
 
+export async function saveDiscoveryToSupabaseUser(params: {
+  discoverySource: string;
+  discoveryDetail?: string;
+}) {
+  const { data, error } = await supabase.auth.updateUser({
+    data: {
+      discovery_source: params.discoverySource,
+      discovery_detail: params.discoveryDetail || '',
+      discovery_answered_at: new Date().toISOString(),
+    },
+  });
+  if (error) throw error;
+  return data;
+}
+
 // ============================================================================
 // ROW MAPPERS (Postgres snake_case <-> TypeScript camelCase)
 // ============================================================================

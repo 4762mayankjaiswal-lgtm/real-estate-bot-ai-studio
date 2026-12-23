@@ -83,6 +83,8 @@ export interface TenantAccountRecord {
   permissions?: ClientPermissions;
   passwordSalt?: string;
   passwordHash?: string;
+  discoverySource?: string;
+  discoveryDetail?: string;
   createdAt: string;
   lastLoginAt: string;
 }
@@ -283,6 +285,44 @@ export function verifyTenantSessionToken(token: string): TenantSessionPayload | 
       permissions: normalizeClientPermissions(parsed.permissions, role === 'ADMIN'),
       issuedAt: Number(parsed.issuedAt || Date.now()),
     };
+  } catch {
+    return null;
+  }
+}
+
+export function signPendingAuthToken(email: string): string {
+  const payload = {
+    scope: 'pending_auth_v1',
+    email: email.trim().toLowerCase(),
+    exp: Date.now() + 24 * 60 * 60 * 1000,
+  };
+  const data = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', `${MASTER_SECRET}:pending-auth-v1`)
+    .update(data)
+    .digest('base64url');
+  return `pending_${data}.${sig}`;
+}
+
+export function verifyPendingAuthToken(token: string): string | null {
+  try {
+    if (!token || !token.startsWith('pending_') || !token.includes('.')) return null;
+    const raw = token.slice('pending_'.length);
+    const [data, sig] = raw.split('.');
+    if (!data || !sig) return null;
+    const expected = crypto
+      .createHmac('sha256', `${MASTER_SECRET}:pending-auth-v1`)
+      .update(data)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
+    if (parsed?.scope !== 'pending_auth_v1' || !parsed?.email) return null;
+    if (typeof parsed.exp === 'number' && Date.now() > parsed.exp) return null;
+    return String(parsed.email).trim().toLowerCase();
   } catch {
     return null;
   }

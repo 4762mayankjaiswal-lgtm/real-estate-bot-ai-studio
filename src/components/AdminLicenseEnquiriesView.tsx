@@ -1,14 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  KeyRound,
-  Copy,
-  Check,
+  Users,
   RefreshCw,
   Trash2,
   Globe,
   Lock,
-  Eye,
-  EyeOff,
+  Unlock,
   Loader2,
   Link2,
   Mail,
@@ -18,6 +15,7 @@ import {
   ShieldCheck,
   X,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import {
   fetchNangoConfig,
@@ -190,6 +188,8 @@ export interface B2BClientLicenseItem {
   expiresAt: string;
   lastLoginAt?: string;
   notes?: string;
+  discoverySource?: string;
+  discoveryDetail?: string;
   permissions?: ClientPermissions;
 }
 
@@ -368,13 +368,11 @@ export const AdminLicenseEnquiriesView: React.FC<
   }, [initialSubTab]);
 
   const [masterAdminKey, setMasterAdminKey] = useState('');
-  const [showMasterKey, setShowMasterKey] = useState(false);
-  const [copiedMaster, setCopiedMaster] = useState(false);
   const [settings, setSettings] = useState({
     brandName: 'Estate Flow Ai',
     tagline: 'Real Estate AI Workforce & CRM',
     whatsappNumber: '',
-    calendlyUrl: '',
+    calendlyUrl: 'https://calendly.com/4762mayankjaiswal/30min',
     notificationEmail: 'khushi4762@gmail.com',
     backendUrl: typeof window !== 'undefined' ? window.location.origin : '',
     requireLicenseLock: true,
@@ -469,7 +467,6 @@ export const AdminLicenseEnquiriesView: React.FC<
 
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Nango OAuth & Connect Admin Config State
   const [nangoInfo, setNangoInfo] = useState<NangoConfigInfo | null>(null);
@@ -567,7 +564,7 @@ export const AdminLicenseEnquiriesView: React.FC<
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
-        setErrorMessage(data.error || 'Could not generate license key.');
+        setErrorMessage(data.error || 'Could not add or unlock client dashboard.');
         return;
       }
       setLicenses(data.licenses || []);
@@ -576,7 +573,7 @@ export const AdminLicenseEnquiriesView: React.FC<
         ? ` (${data.emailDeliveryNote})`
         : '';
       setBannerMessage(
-        `Issued license key ${data.license.licenseKey} for ${data.license.agencyName}${emailNote}.`
+        `Unlocked dashboard for ${data.license.agencyName} (${data.license.clientEmail})${emailNote}.`
       );
       setAgencyName('');
       setClientName('');
@@ -585,7 +582,7 @@ export const AdminLicenseEnquiriesView: React.FC<
       setNotes('');
       setLinkedEnquiryId(undefined);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Error creating license key.');
+      setErrorMessage(err?.message || 'Error unlocking client dashboard.');
     } finally {
       setIsCreatingLicense(false);
     }
@@ -632,17 +629,17 @@ export const AdminLicenseEnquiriesView: React.FC<
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
-        setErrorMessage(data.error || 'Could not update license key.');
+        setErrorMessage(data.error || 'Could not update client dashboard.');
         return;
       }
       setLicenses(data.licenses || []);
       setBannerMessage(
-        `Updated license and permissions for ${data.license.agencyName}.`
+        `Updated access and permissions for ${data.license.agencyName}.`
       );
       setEditingLicense(null);
       setEditLicenseForm(null);
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Error updating license.');
+      setErrorMessage(err?.message || 'Error updating client dashboard.');
     } finally {
       setIsSavingLicenseEdit(false);
     }
@@ -653,7 +650,9 @@ export const AdminLicenseEnquiriesView: React.FC<
     action: 'TOGGLE' | 'DELETE'
   ) => {
     setErrorMessage(null);
+    setBannerMessage(null);
     try {
+      const targetLic = licenses.find((l) => l.id === licenseId);
       const resp = await fetch('/api/admin/licenses/toggle', {
         method: 'POST',
         credentials: 'include',
@@ -665,13 +664,24 @@ export const AdminLicenseEnquiriesView: React.FC<
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
-        setErrorMessage(data.error || 'Could not update license status.');
+        setErrorMessage(data.error || 'Could not update dashboard lock state.');
         return;
       }
       setLicenses(data.licenses || []);
       setConfirmDeleteLicenseId(null);
+      if (targetLic) {
+        if (action === 'DELETE') {
+          setBannerMessage(`Removed ${targetLic.agencyName} from client access list.`);
+        } else {
+          const nextState =
+            targetLic.status === 'ACTIVE' ? 'Locked' : 'Unlocked';
+          setBannerMessage(
+            `${nextState} dashboard for ${targetLic.agencyName} (${targetLic.clientEmail}).`
+          );
+        }
+      }
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Error updating license.');
+      setErrorMessage(err?.message || 'Error updating dashboard access.');
     }
   };
 
@@ -828,21 +838,6 @@ export const AdminLicenseEnquiriesView: React.FC<
     );
     setLinkedEnquiryId(enq.id);
     setActiveSubTab('licenses');
-  };
-
-  const handleCopyCredentials = (lic: B2BClientLicenseItem) => {
-    const portalUrl = settings.backendUrl || window.location.origin;
-    const text = `Portal URL: ${portalUrl}\nEmail: ${lic.clientEmail}\nLicense Key: ${lic.licenseKey}`;
-    navigator.clipboard.writeText(text);
-    setCopiedId(lic.id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
-
-  const handleCopyMasterKey = () => {
-    if (!masterAdminKey) return;
-    navigator.clipboard.writeText(masterAdminKey);
-    setCopiedMaster(true);
-    setTimeout(() => setCopiedMaster(false), 2000);
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -1007,7 +1002,7 @@ export const AdminLicenseEnquiriesView: React.FC<
         lic.agencyName.toLowerCase().includes(q) ||
         (lic.clientName || '').toLowerCase().includes(q) ||
         lic.clientEmail.toLowerCase().includes(q) ||
-        lic.licenseKey.toLowerCase().includes(q)
+        (lic.discoverySource || '').toLowerCase().includes(q)
       );
     });
   }, [licenses, licenseSearch, licenseStatusFilter]);
@@ -1030,6 +1025,7 @@ export const AdminLicenseEnquiriesView: React.FC<
   }, [enquiries, enquirySearch, enquiryStatusFilter]);
 
   const activeLicenseCount = licenses.filter((l) => l.status === 'ACTIVE').length;
+  const lockedLicenseCount = licenses.filter((l) => l.status !== 'ACTIVE').length;
   const newEnquiryCount = enquiries.filter((e) => e.status === 'NEW').length;
 
   return (
@@ -1041,7 +1037,7 @@ export const AdminLicenseEnquiriesView: React.FC<
             Admin Control Center
           </h2>
           <p className="text-xs text-zinc-500 mt-1">
-            Issue and modify client license keys, configure per-client rights, edit website enquiries, and manage direct mailbox forwarding.
+            Lock or unlock client dashboards in one click, inspect where sign-ups found you, configure permissions, and set your Calendly demo link.
           </p>
         </div>
 
@@ -1071,7 +1067,7 @@ export const AdminLicenseEnquiriesView: React.FC<
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-zinc-700 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Lock className="w-3.5 h-3.5" />
-            <span>Lock Session</span>
+            <span>Sign Out</span>
           </button>
         </div>
       </div>
@@ -1079,11 +1075,21 @@ export const AdminLicenseEnquiriesView: React.FC<
       {/* 4-Column Executive KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl bg-white border border-zinc-200/80">
-          <div className="text-xs text-zinc-500">Active Client Licenses</div>
-          <div className="text-2xl font-semibold text-zinc-950 tabular-nums mt-1">
+          <div className="text-xs text-zinc-500">Unlocked Dashboards</div>
+          <div className="text-2xl font-semibold text-emerald-700 tabular-nums mt-1">
             {activeLicenseCount}
             <span className="text-xs font-normal text-zinc-400 ml-1.5">
               / {licenses.length} total
+            </span>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-white border border-zinc-200/80">
+          <div className="text-xs text-zinc-500">Locked (Awaiting Unlock)</div>
+          <div className="text-2xl font-semibold text-amber-700 tabular-nums mt-1">
+            {lockedLicenseCount}
+            <span className="text-xs font-normal text-zinc-400 ml-1.5">
+              sign-ups locked
             </span>
           </div>
         </div>
@@ -1135,45 +1141,6 @@ export const AdminLicenseEnquiriesView: React.FC<
             )}
           </div>
         </div>
-
-        <div className="p-4 rounded-xl bg-white border border-zinc-200/80 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs text-zinc-500">Master Admin Key</div>
-            <div className="text-sm font-mono font-semibold text-zinc-950 truncate mt-1">
-              {showMasterKey
-                ? masterAdminKey || 'Not set'
-                : masterAdminKey
-                ? '••••••••••••••••'
-                : 'Not set'}
-            </div>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowMasterKey((prev) => !prev)}
-              className="p-2 rounded-lg text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 transition-colors cursor-pointer"
-              title={showMasterKey ? 'Hide key' : 'Show key'}
-            >
-              {showMasterKey ? (
-                <EyeOff className="w-4 h-4" />
-              ) : (
-                <Eye className="w-4 h-4" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyMasterKey}
-              className="p-2 rounded-lg text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 transition-colors cursor-pointer"
-              title="Copy master key"
-            >
-              {copiedMaster ? (
-                <Check className="w-4 h-4 text-emerald-600" />
-              ) : (
-                <Copy className="w-4 h-4" />
-              )}
-            </button>
-          </div>
-        </div>
       </div>
 
       {errorMessage && (
@@ -1214,7 +1181,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                 : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
-            Client Licenses &amp; Rights ({licenses.length})
+            Client Dashboards &amp; Access ({licenses.length})
           </button>
           <button
             type="button"
@@ -1236,25 +1203,25 @@ export const AdminLicenseEnquiriesView: React.FC<
                 : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
-            Admin Settings &amp; Email Delivery
+            Admin Settings &amp; Calendly
           </button>
         </div>
       </div>
 
-      {/* TAB 1: CLIENT LICENSES & ACCESS RIGHTS */}
+      {/* TAB 1: CLIENT DASHBOARDS & ACCESS CONTROL */}
       {activeSubTab === 'licenses' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Issue License Form */}
+          {/* Pre-Approve / Unlock Client Form */}
           <form
             onSubmit={handleGenerateLicense}
             className="lg:col-span-5 p-5 rounded-xl bg-white border border-zinc-200/80 space-y-4"
           >
             <div>
               <h3 className="font-serif text-xl font-medium text-zinc-950">
-                Issue Client License Key
+                Add / Unlock Client Dashboard
               </h3>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Create a client key and choose which modules and editing rights they receive.
+                Unlock a signed-up client by email or pre-approve a brokerage and choose which tabs and rights they can access.
               </p>
             </div>
 
@@ -1350,7 +1317,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Payment reference or onboarding note"
+                placeholder="Demo call completed or onboarding note"
                 className="w-full px-3 py-2 rounded-lg bg-[#FAF9F7] border border-zinc-300 text-xs text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-950"
               />
             </div>
@@ -1369,7 +1336,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                 onChange={(e) => setSendEmailToClient(e.target.checked)}
                 className="w-3.5 h-3.5 rounded border-zinc-300 accent-zinc-950 cursor-pointer"
               />
-              <span>Auto-email license key &amp; portal login link to client</span>
+              <span>Auto-email unlock confirmation &amp; sign-in link to client</span>
             </label>
 
             <button
@@ -1377,19 +1344,21 @@ export const AdminLicenseEnquiriesView: React.FC<
               disabled={isCreatingLicense}
               className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#111315] hover:bg-zinc-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
             >
-              {isCreatingLicense && (
+              {isCreatingLicense ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Unlock className="w-3.5 h-3.5" />
               )}
-              <span>Generate License Key</span>
+              <span>Add &amp; Unlock Dashboard</span>
             </button>
           </form>
 
-          {/* Issued Licenses List */}
+          {/* Client Accounts List */}
           <div className="lg:col-span-7 bg-white rounded-xl border border-zinc-200/80 overflow-hidden">
             <div className="px-5 py-3.5 border-b border-zinc-200/80 bg-[#FAF9F7] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-950">
-                  Issued Client Keys ({filteredLicenses.length})
+                  Client Accounts ({filteredLicenses.length})
                 </h3>
               </div>
 
@@ -1400,12 +1369,12 @@ export const AdminLicenseEnquiriesView: React.FC<
                     type="text"
                     value={licenseSearch}
                     onChange={(e) => setLicenseSearch(e.target.value)}
-                    placeholder="Search agency, email, key..."
-                    className="pl-8 pr-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-950 w-48"
+                    placeholder="Search agency, email, source..."
+                    className="pl-8 pr-3 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-950 w-52"
                   />
                 </div>
                 <select
-                  aria-label="Filter licenses by status"
+                  aria-label="Filter clients by lock status"
                   value={licenseStatusFilter}
                   onChange={(e) =>
                     setLicenseStatusFilter(e.target.value as any)
@@ -1413,23 +1382,23 @@ export const AdminLicenseEnquiriesView: React.FC<
                   className="px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-700 focus:outline-none focus:border-zinc-950"
                 >
                   <option value="ALL">All Status</option>
-                  <option value="ACTIVE">Active</option>
-                  <option value="SUSPENDED">Suspended</option>
+                  <option value="ACTIVE">Unlocked</option>
+                  <option value="SUSPENDED">Locked</option>
                 </select>
               </div>
             </div>
 
             {filteredLicenses.length === 0 ? (
               <div className="px-6 py-12 text-center space-y-1.5">
-                <KeyRound className="w-5 h-5 text-zinc-400 mx-auto" />
+                <Users className="w-5 h-5 text-zinc-400 mx-auto" />
                 <div className="text-sm font-medium text-zinc-900">
                   {licenses.length === 0
-                    ? 'No client licenses yet'
-                    : 'No licenses match your search'}
+                    ? 'No client accounts yet'
+                    : 'No clients match your search'}
                 </div>
                 <p className="text-xs text-zinc-500">
                   {licenses.length === 0
-                    ? 'Use the form on the left to issue your first brokerage license key.'
+                    ? 'New sign-ups automatically appear here as Locked until you unlock their dashboard.'
                     : 'Adjust your search query or status filter.'}
                 </p>
               </div>
@@ -1438,6 +1407,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                 {filteredLicenses.map((lic) => {
                   const enabledCount = countEnabledPermissions(lic.permissions);
                   const isDeletingThis = confirmDeleteLicenseId === lic.id;
+                  const isUnlocked = lic.status === 'ACTIVE';
                   return (
                     <div key={lic.id} className="p-5 space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1448,7 +1418,9 @@ export const AdminLicenseEnquiriesView: React.FC<
                           <div className="text-xs text-zinc-500 mt-0.5 flex flex-wrap items-center gap-1.5">
                             <span>{lic.clientName || 'Client'}</span>
                             <span aria-hidden="true">·</span>
-                            <span>{lic.clientEmail}</span>
+                            <span className="font-medium text-zinc-700">
+                              {lic.clientEmail}
+                            </span>
                             <span aria-hidden="true">·</span>
                             <span>
                               {lic.planTier} ({lic.billingCycle})
@@ -1460,38 +1432,34 @@ export const AdminLicenseEnquiriesView: React.FC<
                           </div>
                         </div>
                         <span
-                          className={`text-xs font-medium whitespace-nowrap ${
-                            lic.status === 'ACTIVE'
-                              ? 'text-emerald-700'
-                              : 'text-rose-700'
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                            isUnlocked
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border border-amber-200'
                           }`}
                         >
-                          {lic.status === 'ACTIVE' ? 'Active' : 'Suspended'}
+                          {isUnlocked ? (
+                            <Unlock className="w-3 h-3" />
+                          ) : (
+                            <Lock className="w-3 h-3" />
+                          )}
+                          <span>{isUnlocked ? 'Unlocked' : 'Locked'}</span>
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FAF9F7] border border-zinc-200/80">
-                        <span className="font-mono text-xs font-semibold text-zinc-950 tracking-wide">
-                          {lic.licenseKey}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCredentials(lic)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-950 cursor-pointer whitespace-nowrap"
-                        >
-                          {copiedId === lic.id ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span className="text-emerald-700">Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy Login</span>
-                            </>
+                      {lic.discoverySource && (
+                        <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-[#FAF9F7] border border-zinc-200/80 text-xs">
+                          <span className="inline-flex items-center gap-1 font-medium text-zinc-800">
+                            <Sparkles className="w-3.5 h-3.5 text-zinc-600" />
+                            <span>Found via: {lic.discoverySource}</span>
+                          </span>
+                          {lic.discoveryDetail && (
+                            <span className="text-zinc-500">
+                              — {lic.discoveryDetail}
+                            </span>
                           )}
-                        </button>
-                      </div>
+                        </div>
+                      )}
 
                       {lic.notes && (
                         <p className="text-xs text-zinc-500">{lic.notes}</p>
@@ -1499,7 +1467,7 @@ export const AdminLicenseEnquiriesView: React.FC<
 
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
                         <span className="text-zinc-400 tabular-nums">
-                          Issued {new Date(lic.createdAt).toLocaleDateString()} · Expires{' '}
+                          Joined {new Date(lic.createdAt).toLocaleDateString()} · Access until{' '}
                           {new Date(lic.expiresAt).toLocaleDateString()}
                         </span>
 
@@ -1507,18 +1475,32 @@ export const AdminLicenseEnquiriesView: React.FC<
                           <button
                             type="button"
                             onClick={() => openEditLicenseModal(lic)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 cursor-pointer whitespace-nowrap"
                           >
                             <Edit3 className="w-3 h-3" />
-                            <span>Edit Key &amp; Rights</span>
+                            <span>Edit Access &amp; Rights</span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => handleToggleLicense(lic.id, 'TOGGLE')}
-                            className="px-2.5 py-1 rounded-md border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 hover:text-zinc-950 cursor-pointer whitespace-nowrap"
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                              isUnlocked
+                                ? 'border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700'
+                                : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                            }`}
                           >
-                            {lic.status === 'ACTIVE' ? 'Suspend' : 'Reactivate'}
+                            {isUnlocked ? (
+                              <>
+                                <Lock className="w-3 h-3" />
+                                <span>Lock Dashboard</span>
+                              </>
+                            ) : (
+                              <>
+                                <Unlock className="w-3 h-3" />
+                                <span>Unlock Dashboard</span>
+                              </>
+                            )}
                           </button>
 
                           {!isDeletingThis ? (
@@ -1748,7 +1730,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                         onClick={() => handleConvertEnquiryToLicense(enq)}
                         className="px-3.5 py-2 rounded-lg bg-[#111315] hover:bg-zinc-800 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                       >
-                        Issue Key
+                        Unlock Client
                       </button>
 
                       {!isDeletingThis ? (
@@ -1799,11 +1781,11 @@ export const AdminLicenseEnquiriesView: React.FC<
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-zinc-900" />
                 <h3 className="font-serif text-xl font-medium text-zinc-950">
-                  Brand &amp; Admin Access
+                  Brand, Calendly &amp; Access Rules
                 </h3>
               </div>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Customize your public portal identity, booking links, and Master Admin Key.
+                Configure your public portal identity and paste your Calendly URL for post-signup free demo bookings.
               </p>
             </div>
 
@@ -1855,7 +1837,7 @@ export const AdminLicenseEnquiriesView: React.FC<
 
               <div>
                 <label className="block text-xs font-medium text-zinc-700 mb-1">
-                  Booking / Calendly URL
+                  Calendly Free Demo URL *
                 </label>
                 <input
                   type="url"
@@ -1863,9 +1845,12 @@ export const AdminLicenseEnquiriesView: React.FC<
                   onChange={(e) =>
                     setSettings({ ...settings, calendlyUrl: e.target.value })
                   }
-                  placeholder="https://calendly.com/..."
+                  placeholder="https://calendly.com/your-name/free-demo"
                   className="w-full px-3 py-2 rounded-lg bg-[#FAF9F7] border border-zinc-300 text-xs text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-950"
                 />
+                <p className="text-[11px] text-zinc-500 mt-1">
+                  Embedded right after user Sign Up so prospects book a free demo call.
+                </p>
               </div>
             </div>
 
@@ -1883,28 +1868,6 @@ export const AdminLicenseEnquiriesView: React.FC<
               />
             </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="block text-xs font-medium text-zinc-700">
-                  Master Admin Key
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowMasterKey((prev) => !prev)}
-                  className="text-xs font-medium text-zinc-500 hover:text-zinc-950 cursor-pointer"
-                >
-                  {showMasterKey ? 'Hide' : 'Reveal'}
-                </button>
-              </div>
-              <input
-                type={showMasterKey ? 'text' : 'password'}
-                value={masterAdminKey}
-                onChange={(e) => setMasterAdminKey(e.target.value)}
-                autoComplete="off"
-                className="w-full px-3 py-2 rounded-lg bg-[#FAF9F7] border border-zinc-300 font-mono text-xs text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-950"
-              />
-            </div>
-
             <label className="flex items-center gap-2 text-xs text-zinc-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -1917,7 +1880,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                 }
                 className="w-3.5 h-3.5 rounded border-zinc-300 accent-zinc-950 cursor-pointer"
               />
-              <span>Require active license or admin sign-in to enter workspace</span>
+              <span>Keep new sign-ups locked until Admin unlocks their dashboard</span>
             </label>
 
             <div className="pt-2">
@@ -1929,7 +1892,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                 {isSavingSettings && (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 )}
-                <span>Save Brand &amp; Access Settings</span>
+                <span>Save Brand &amp; Calendly Settings</span>
               </button>
             </div>
           </form>
@@ -2215,10 +2178,10 @@ export const AdminLicenseEnquiriesView: React.FC<
             <div className="px-6 py-4 bg-[#111315] text-white flex items-center justify-between gap-4 shrink-0">
               <div>
                 <h3 className="font-serif text-xl font-medium">
-                  Edit Client Key &amp; Access Rights
+                  Edit Client Access &amp; Rights
                 </h3>
-                <p className="text-xs text-zinc-400 font-mono mt-0.5">
-                  {editingLicense.licenseKey}
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {editingLicense.agencyName} ({editingLicense.clientEmail})
                 </p>
               </div>
               <button
@@ -2293,7 +2256,7 @@ export const AdminLicenseEnquiriesView: React.FC<
                 </div>
                 <div>
                   <label className="block font-medium text-zinc-700 mb-1">
-                    License Status
+                    Dashboard Lock Status
                   </label>
                   <select
                     value={editLicenseForm.status}
@@ -2305,8 +2268,8 @@ export const AdminLicenseEnquiriesView: React.FC<
                     }
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF9F7] border border-zinc-300 text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-950"
                   >
-                    <option value="ACTIVE">Active</option>
-                    <option value="SUSPENDED">Suspended</option>
+                    <option value="ACTIVE">Unlocked (Active)</option>
+                    <option value="SUSPENDED">Locked</option>
                   </select>
                 </div>
               </div>
@@ -2384,23 +2347,6 @@ export const AdminLicenseEnquiriesView: React.FC<
                   className="w-full px-3 py-2 rounded-lg bg-[#FAF9F7] border border-zinc-300 text-zinc-950 focus:bg-white focus:outline-none focus:border-zinc-950"
                 />
               </div>
-
-              {editingLicense.id !== 'lic_temporary' && (
-                <label className="flex items-center gap-2 text-zinc-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editLicenseForm.regenerateKey}
-                    onChange={(e) =>
-                      setEditLicenseForm({
-                        ...editLicenseForm,
-                        regenerateKey: e.target.checked,
-                      })
-                    }
-                    className="w-3.5 h-3.5 rounded border-zinc-300 accent-zinc-950 cursor-pointer"
-                  />
-                  <span>Rotate &amp; generate a brand new license key on save</span>
-                </label>
-              )}
 
               <PermissionsConfigurator
                 value={editLicenseForm.permissions}
